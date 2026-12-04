@@ -7,6 +7,7 @@
 #endif
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -16,6 +17,23 @@
 
 namespace
 {
+
+static_assert(sizeof(robotweax_srt_telemetry_connection_snapshot_v1) == 1216,
+              "snapshot_v1 ABI size must match main (1216 bytes)");
+static_assert(offsetof(robotweax_srt_telemetry_public_srt_connection_result_v1, snapshot) == 8,
+              "result_v1.snapshot offset must match main");
+static_assert(offsetof(robotweax_srt_telemetry_public_srt_connection_result_v1, changed_fields) == 1224,
+              "result_v1.changed_fields offset must match main (1224)");
+static_assert(offsetof(robotweax_srt_telemetry_public_srt_connection_result_v1, events) == 1232,
+              "result_v1.events offset must match main (1232)");
+static_assert(offsetof(robotweax_srt_telemetry_public_srt_connection_result_v1, previous_state) == 1240,
+              "result_v1.previous_state offset must match main (1240)");
+static_assert(offsetof(robotweax_srt_telemetry_public_srt_connection_result_v1, previous_km_state) == 1244,
+              "result_v1.previous_km_state offset must match main (1244)");
+static_assert(offsetof(robotweax_srt_telemetry_public_srt_connection_result_v1, crypto_mode) == 1248,
+              "result_v1.crypto_mode tail extension offset must be 1248");
+static_assert(sizeof(robotweax_srt_telemetry_public_srt_connection_result_v1) == 1256,
+              "result_v1 extended size must be 1256 bytes");
 
 int failures = 0;
 
@@ -40,6 +58,8 @@ struct FakeSocket
     int send_km_state = 0;
     int receive_km_state = 0;
     int key_length = 0;
+    bool crypto_mode_supported = false;
+    int crypto_mode = ROBOTWEAX_SRT_TELEMETRY_CRYPTO_MODE_AES_CTR;
     int peer_version = 0x010505;
     std::int64_t max_bw = -1;
     int drop_delay_ms = 0;
@@ -143,6 +163,8 @@ int fake_flag(int32_t, const int option, void *value, int *length)
         return write_int(value, length, fake.receive_km_state);
     case SRTO_PBKEYLEN:
         return write_int(value, length, fake.key_length);
+    case 62: /* SRTO_CRYPTOMODE */
+        return fake.crypto_mode_supported ? write_int(value, length, fake.crypto_mode) : -1;
     case SRTO_KMREFRESHRATE:
     case SRTO_KMPREANNOUNCE:
         return write_int(value, length, 0);
@@ -216,9 +238,75 @@ void test_snapshot_mapping()
     check((s.available_fields & ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_STREAM_ID) == 0 &&
               s.stream_id[0] == '\0' && fake.stream_id_reads == 0,
           "stream ID is never read unless the host opts in");
+    check((s.available_fields & ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_CRYPTO_MODE) == 0 &&
+              result.crypto_mode == 0,
+          "SRTO_CRYPTOMODE stays unavailable on stock Haivision 1.5.7 without AEAD preview");
     const auto expected = (UINT64_C(1) << 26) - 1 & ~ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_STREAM_ID;
     check(s.available_fields == expected, "every other field is available");
     robotweax_srt_telemetry_public_srt_connection_monitor_destroy(monitor);
+
+    fake.crypto_mode_supported = true;
+    fake.crypto_mode = ROBOTWEAX_SRT_TELEMETRY_CRYPTO_MODE_AES_GCM;
+    check(robotweax_srt_telemetry_public_srt_connection_monitor_create(&cfg, &monitor) ==
+              ROBOTWEAX_SRT_TELEMETRY_OK,
+          "monitor creation with AEAD crypto_mode");
+    const auto with_gcm = poll(monitor, 1);
+    check((with_gcm.snapshot.available_fields & ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_CRYPTO_MODE) !=
+                  0 &&
+              with_gcm.crypto_mode == ROBOTWEAX_SRT_TELEMETRY_CRYPTO_MODE_AES_GCM &&
+              with_gcm.previous_crypto_mode == 0,
+          "crypto_mode reports AES-GCM when supported by the provider");
+    fake.crypto_mode = ROBOTWEAX_SRT_TELEMETRY_CRYPTO_MODE_AES_CTR;
+    const auto mode_changed = poll(monitor, 2);
+    check(mode_changed.changed_fields == ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_CRYPTO_MODE &&
+              mode_changed.events == ROBOTWEAX_SRT_TELEMETRY_CONN_EVENT_SETTINGS_CHANGED &&
+              mode_changed.crypto_mode == ROBOTWEAX_SRT_TELEMETRY_CRYPTO_MODE_AES_CTR &&
+              mode_changed.previous_crypto_mode == ROBOTWEAX_SRT_TELEMETRY_CRYPTO_MODE_AES_GCM,
+          "crypto_mode change is reported as SETTINGS_CHANGED with previous_crypto_mode");
+    robotweax_srt_telemetry_public_srt_connection_monitor_destroy(monitor);
+
+    /* Legacy 1248-byte v1 caller compatibility: accepts struct_size == 1248,
+     * never writes past byte 1247, and leaves CONN_FIELD_CRYPTO_MODE unset. */
+    check(robotweax_srt_telemetry_public_srt_connection_monitor_create(&cfg, &monitor) ==
+              ROBOTWEAX_SRT_TELEMETRY_OK,
+          "monitor creation for 1248-byte legacy v1 caller");
+    alignas(robotweax_srt_telemetry_public_srt_connection_result_v1) unsigned char
+        legacy_buf[1248 + 16];
+    std::memset(legacy_buf, 0, 1248);
+    std::memset(legacy_buf + 1248, 0xA5, 16);
+    auto *legacy_res =
+        reinterpret_cast<robotweax_srt_telemetry_public_srt_connection_result_v1 *>(legacy_buf);
+    legacy_res->struct_size = 1248;
+    legacy_res->abi_version = ROBOTWEAX_SRT_TELEMETRY_ABI_VERSION;
+    check(robotweax_srt_telemetry_public_srt_connection_monitor_poll(monitor, 1, 1, legacy_res) ==
+              ROBOTWEAX_SRT_TELEMETRY_OK,
+          "1248-byte v1 caller poll succeeds without ABI_MISMATCH");
+    check(legacy_res->struct_size == 1248 &&
+              (legacy_res->snapshot.available_fields &
+               ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_CRYPTO_MODE) == 0,
+          "1248-byte v1 caller keeps struct_size == 1248 and omits tail field bit");
+    bool canary_intact = true;
+    for (std::size_t i = 0; i < 16; ++i)
+    {
+        if (legacy_buf[1248 + i] != 0xA5)
+        {
+            canary_intact = false;
+        }
+    }
+    check(canary_intact, "1248-byte v1 caller buffer has zero writes past byte 1247");
+    robotweax_srt_telemetry_event_v1 legacy_events[4]{};
+    std::size_t legacy_count = 0;
+    robotweax_srt_telemetry_health_context_v1 legacy_ctx;
+    robotweax_srt_telemetry_health_context_init(&legacy_ctx);
+    check(robotweax_srt_telemetry_public_srt_connection_events(legacy_res, 1, legacy_events, 4,
+                                                               &legacy_count) ==
+                  ROBOTWEAX_SRT_TELEMETRY_OK &&
+              robotweax_srt_telemetry_public_srt_health_context(legacy_res, &legacy_ctx) ==
+                  ROBOTWEAX_SRT_TELEMETRY_OK,
+          "1248-byte v1 result accepted by connection_events and health_context");
+    robotweax_srt_telemetry_public_srt_connection_monitor_destroy(monitor);
+
+    fake.crypto_mode_supported = false;
 
     cfg = config(true);
     check(robotweax_srt_telemetry_public_srt_connection_monitor_create(&cfg, &monitor) ==

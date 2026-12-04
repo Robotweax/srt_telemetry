@@ -43,6 +43,7 @@ a host that already includes `srt.h` needs one call.
 | `peer_srt_version`, `local_srt_version` | `SRTO_PEERVERSION`, `SRTO_VERSION` | `0xXXYYZZ` |
 | `km_state`, `send_km_state`, `receive_km_state` | `SRTO_KMSTATE`, `SRTO_SNDKMSTATE`, `SRTO_RCVKMSTATE` | `SRT_KM_STATE` values (2 = secured) |
 | `key_length_bytes`, `km_refresh_rate_packets`, `km_preannounce_packets` | `SRTO_PBKEYLEN`, `SRTO_KMREFRESHRATE`, `SRTO_KMPREANNOUNCE` | |
+| `crypto_mode` (`result.crypto_mode` / `result.previous_crypto_mode`) | `SRTO_CRYPTOMODE` (62) | 0 auto, 1 AES-CTR, 2 AES-GCM; carried at the tail of `result_v1` (`struct_size >= 1256`) so `snapshot_v1` (`1216 B`) and existing `result_v1` offsets (`0..1247`) stay unchanged; unavailable when the provider or build lacks AEAD support |
 | `packet_filter` | `SRTO_PACKETFILTER` | negotiated FEC configuration; empty without FEC |
 | `stream_id` | `SRTO_STREAMID` | **only when `capture_stream_id = 1`** |
 
