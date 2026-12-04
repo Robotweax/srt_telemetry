@@ -36,6 +36,12 @@ extern "C"
 /* km_state values follow SRT_KM_STATE: 0 UNSECURED, 1 SECURING, 2 SECURED,
  * 3 NOSECRET, 4 BADSECRET, 5 BADCRYPTOMODE. */
 
+/* crypto_mode values follow SRTO_CRYPTOMODE: 0 AUTO, 1 AES-CTR, 2 AES-GCM.
+ * Unavailable when the provider or build does not expose SRTO_CRYPTOMODE. */
+#define ROBOTWEAX_SRT_TELEMETRY_CRYPTO_MODE_AUTO 0
+#define ROBOTWEAX_SRT_TELEMETRY_CRYPTO_MODE_AES_CTR 1
+#define ROBOTWEAX_SRT_TELEMETRY_CRYPTO_MODE_AES_GCM 2
+
 #define ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_STATE UINT64_C(1)
 #define ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_REJECT_REASON (UINT64_C(1) << 1)
 #define ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_RECEIVER_LATENCY_SECONDS (UINT64_C(1) << 2)
@@ -62,6 +68,7 @@ extern "C"
 #define ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_KM_PREANNOUNCE_PACKETS (UINT64_C(1) << 23)
 #define ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_PACKET_FILTER (UINT64_C(1) << 24)
 #define ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_STREAM_ID (UINT64_C(1) << 25)
+#define ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_CRYPTO_MODE (UINT64_C(1) << 26)
 
 /* Fields whose change means the transport configuration changed. */
 #define ROBOTWEAX_SRT_TELEMETRY_CONN_SETTINGS_FIELDS                                               \
@@ -82,7 +89,8 @@ extern "C"
      ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_ENFORCED_ENCRYPTION |                                      \
      ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_KM_REFRESH_RATE_PACKETS |                                  \
      ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_KM_PREANNOUNCE_PACKETS |                                   \
-     ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_PACKET_FILTER)
+     ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_PACKET_FILTER |                                            \
+     ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_CRYPTO_MODE)
 
 #define ROBOTWEAX_SRT_TELEMETRY_CONN_KM_FIELDS                                                     \
     (ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_KM_STATE | ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_SEND_KM_STATE | \
@@ -184,6 +192,12 @@ extern "C"
         uint64_t events;
         int32_t previous_state;
         int32_t previous_km_state;
+        /* Appended in v1 tail extension (populated when struct_size >= 1256;
+         * 1248-byte v1 callers remain binary-compatible). SRTO_CRYPTOMODE:
+         * 0 AUTO, 1 AES-CTR, 2 AES-GCM; check CONN_FIELD_CRYPTO_MODE in
+         * snapshot.available_fields before reading. */
+        int32_t crypto_mode;
+        int32_t previous_crypto_mode;
     } robotweax_srt_telemetry_public_srt_connection_result_v1;
 
     typedef struct robotweax_srt_telemetry_public_srt_connection_monitor

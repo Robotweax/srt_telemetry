@@ -6,6 +6,7 @@
 #include <srt/srt.h>
 #endif
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <new>
@@ -16,15 +17,28 @@ struct robotweax_srt_telemetry_public_srt_connection_monitor
     robotweax_srt_telemetry_public_srt_connection_config_v1 config{};
     bool has_previous = false;
     robotweax_srt_telemetry_connection_snapshot_v1 previous{};
+    std::int32_t previous_crypto_mode = 0;
 };
 
 namespace
 {
 
 using Snapshot = robotweax_srt_telemetry_connection_snapshot_v1;
+using Result = robotweax_srt_telemetry_public_srt_connection_result_v1;
 using Config = robotweax_srt_telemetry_public_srt_connection_config_v1;
 
+constexpr std::size_t result_v1_base_size = offsetof(Result, crypto_mode);
+static_assert(sizeof(Snapshot) == 1216, "snapshot_v1 ABI size must stay 1216 bytes");
+static_assert(offsetof(Result, changed_fields) == 1224, "result_v1 changed_fields offset must stay 1224");
+static_assert(result_v1_base_size == 1248, "result_v1 base ABI size must stay 1248 bytes");
+static_assert(sizeof(Result) == 1256, "result_v1 extended ABI size must be 1256 bytes");
+
 constexpr int srts_nonexist = 9;
+#ifdef ENABLE_AEAD_API_PREVIEW
+constexpr int srto_cryptomode = SRTO_CRYPTOMODE;
+#else
+constexpr int srto_cryptomode = 62;
+#endif
 
 bool valid_config(const Config *config)
 {
@@ -37,11 +51,9 @@ bool valid_config(const Config *config)
            config->reserved == 0;
 }
 
-bool valid_result(const robotweax_srt_telemetry_public_srt_connection_result_v1 *result)
+bool valid_result(const Result *result)
 {
-    return result != nullptr &&
-           result->struct_size >=
-               sizeof(robotweax_srt_telemetry_public_srt_connection_result_v1) &&
+    return result != nullptr && result->struct_size >= result_v1_base_size &&
            result->abi_version == ROBOTWEAX_SRT_TELEMETRY_ABI_VERSION;
 }
 
@@ -90,7 +102,8 @@ bool read_text(const Config &config, const int option, char (&destination)[ROBOT
     return true;
 }
 
-void read_snapshot(const Config &config, Snapshot &snapshot)
+void read_snapshot(const Config &config, Snapshot &snapshot, const bool include_crypto_mode,
+                   std::int32_t &crypto_mode)
 {
     auto &available = snapshot.available_fields;
     snapshot.state = config.getsockstate(config.socket);
@@ -169,6 +182,10 @@ void read_snapshot(const Config &config, Snapshot &snapshot)
             snapshot.km_refresh_rate_packets);
     integer(SRTO_KMPREANNOUNCE, ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_KM_PREANNOUNCE_PACKETS,
             snapshot.km_preannounce_packets);
+    if (include_crypto_mode)
+    {
+        integer(srto_cryptomode, ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_CRYPTO_MODE, crypto_mode);
+    }
 
     if (read_text(config, SRTO_PACKETFILTER, snapshot.packet_filter))
     {
@@ -180,7 +197,8 @@ void read_snapshot(const Config &config, Snapshot &snapshot)
     }
 }
 
-std::uint64_t changed_fields(const Snapshot &previous, const Snapshot &current)
+std::uint64_t changed_fields(const Snapshot &previous, const std::int32_t previous_crypto_mode,
+                             const Snapshot &current, const std::int32_t current_crypto_mode)
 {
     std::uint64_t changed =
         (previous.available_fields ^ current.available_fields);
@@ -239,6 +257,8 @@ std::uint64_t changed_fields(const Snapshot &previous, const Snapshot &current)
             previous.km_refresh_rate_packets != current.km_refresh_rate_packets);
     differs(ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_KM_PREANNOUNCE_PACKETS,
             previous.km_preannounce_packets != current.km_preannounce_packets);
+    differs(ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_CRYPTO_MODE,
+            previous_crypto_mode != current_crypto_mode);
     differs(ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_PACKET_FILTER,
             std::strcmp(previous.packet_filter, current.packet_filter) != 0);
     differs(ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_STREAM_ID,
@@ -346,15 +366,22 @@ extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_public_srt_conn
         return ROBOTWEAX_SRT_TELEMETRY_ABI_MISMATCH;
     }
 
-    std::memset(result, 0, sizeof(*result));
-    result->struct_size = sizeof(*result);
+    const bool has_crypto_extension = result->struct_size >= sizeof(*result);
+    const std::size_t write_size = has_crypto_extension ? sizeof(*result) : result_v1_base_size;
+    std::memset(result, 0, write_size);
+    result->struct_size = static_cast<std::uint32_t>(write_size);
     result->abi_version = ROBOTWEAX_SRT_TELEMETRY_ABI_VERSION;
     auto &snapshot = result->snapshot;
     snapshot.struct_size = sizeof(snapshot);
     snapshot.abi_version = ROBOTWEAX_SRT_TELEMETRY_ABI_VERSION;
     snapshot.observed_at_unix_nano = observed_at_unix_nano;
     snapshot.sample_monotonic_nano = sample_monotonic_nano;
-    read_snapshot(monitor->config, snapshot);
+    std::int32_t current_crypto_mode = 0;
+    read_snapshot(monitor->config, snapshot, has_crypto_extension, current_crypto_mode);
+    if (has_crypto_extension)
+    {
+        result->crypto_mode = current_crypto_mode;
+    }
 
     if (!monitor->has_previous)
     {
@@ -369,16 +396,26 @@ extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_public_srt_conn
         }
         result->previous_state = 0;
         result->previous_km_state = 0;
+        if (has_crypto_extension)
+        {
+            result->previous_crypto_mode = 0;
+        }
     }
     else
     {
         const auto &previous = monitor->previous;
-        result->changed_fields = changed_fields(previous, snapshot);
+        result->changed_fields =
+            changed_fields(previous, monitor->previous_crypto_mode, snapshot, current_crypto_mode);
         result->events = derive_events(previous, snapshot, result->changed_fields);
         result->previous_state = previous.state;
         result->previous_km_state = previous.km_state;
+        if (has_crypto_extension)
+        {
+            result->previous_crypto_mode = monitor->previous_crypto_mode;
+        }
     }
     monitor->previous = snapshot;
+    monitor->previous_crypto_mode = current_crypto_mode;
     monitor->has_previous = true;
     return ROBOTWEAX_SRT_TELEMETRY_OK;
 }
