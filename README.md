@@ -1,10 +1,12 @@
-# Robotweax SRT Telemetry
+# Telemetry SDK for SRT
 
-SRT Telemetry turns any product that links SRT into one that can show its
+This SDK turns any product that links SRT into one that can show its
 operator, live, whether a stream is going well and which setting to change
 when it is not. It is an embeddable C library that reads the public SRT
 statistics on the **sender** or the **receiver**, plus dashboards built for
 each role.
+
+Haivision created and open-sourced Secure Reliable Transport (SRT) and continues to maintain the protocol.
 
 The first product claim to prove is:
 
@@ -13,7 +15,7 @@ The first product claim to prove is:
 > receiving application.
 
 It works with the SRT library the host already uses: qualified Haivision SRT
-and Robotweax SRT versions, through the same public API.
+and Robotweax Transport versions, through the same public API.
 
 ## What 1.0 delivers
 
@@ -29,12 +31,12 @@ and Robotweax SRT versions, through the same public API.
   and Grafana dashboards with alert rules.
 
 See the [roadmap](docs/roadmap.md) for phases and gates. Cross-endpoint
-diagnosis is SRT Doctor's job; the analyzer here is frozen (see
+diagnosis runs in a separate diagnostics tool; the analyzer here is frozen (see
 [tools](tools/README.md)).
 
 ## Flight Recorder integration
 
-[Robotweax SRT Flight Recorder](https://github.com/Robotweax/srt_flight_recorder)
+The incident recorder for SRT connections
 owns the local capture workflow, digest-verified `.frcase` packages, support
 redaction, offline case view, and product acceptance tests. It consumes this
 SDK's versioned JSONL and existing incident analyzer; it does not define a
@@ -54,7 +56,7 @@ contract, provider model, versioned C ABI, non-destructive delta engine,
 bounded recorder with versioned JSONL export, the injected public SRT adapter
 covering every statistics observation, and the connection monitor, all
 verified against Haivision SRT v1.5.7 (v1.5.5 before 4 October 2026) and
-Robotweax SRT. Phase 2 is done
+Robotweax Transport. Phase 2 is done
 too: the sampler, history, event journal and health engine, which passes the
 fault-lab gate on both providers. Phase 3 is in progress: the metric naming
 scheme with Prometheus and JSON renderers, the embedded HTTP/WebSocket server,
@@ -68,7 +70,7 @@ follow.
 The term implementation-neutral has a bounded meaning in this project:
 
 - Haivision SRT versions qualified against the selected public API profile;
-- Robotweax SRT versions qualified against the same profile; and
+- Robotweax Transport versions qualified against the same profile; and
 - optional public Robotweax telemetry extensions declared through explicit
   capabilities.
 
@@ -78,7 +80,7 @@ implementation interfaces.
 ## Architecture direction
 
 ```text
-Host product with its own SRT library (Haivision libsrt or Robotweax SRT)
+Host product with its own SRT library (Haivision libsrt or Robotweax Transport)
     |
     +-- Public SRT API adapter (srt_bistats, socket options)
                   |
@@ -89,7 +91,7 @@ Host product with its own SRT library (Haivision libsrt or Robotweax SRT)
                   \                        /
        Callback | JSONL | Prometheus | OTLP | WebSocket feed
                   |
-       Embedded web UI | Grafana + alert rules | SRT Doctor (JSONL evidence)
+       Embedded web UI | Grafana + alert rules | Diagnostics (JSONL evidence)
 ```
 
 The SDK never brings a second SRT library into a host process. Adapters consume
@@ -175,7 +177,7 @@ The installed targets are `RobotweaxSRTTelemetry::core` and, when enabled,
 - [OTLP export](docs/architecture/otlp.md)
 - [Alert rules and Grafana dashboards](docs/architecture/alerting.md)
 - [Embedding in an SRT application](docs/architecture/embedding.md)
-- [srt-live-transmit with SRT Telemetry](integrations/srt-live-transmit/README.md)
+- [srt-live-transmit with the telemetry SDK](integrations/srt-live-transmit/README.md)
 - [Loss-shape observability decision](docs/architecture/loss-shape-observability.md)
 - [Bounded recorder](docs/architecture/bounded-recorder.md)
 - [Local incident analysis](docs/architecture/incident-analysis.md)
@@ -183,7 +185,7 @@ The installed targets are `RobotweaxSRTTelemetry::core` and, when enabled,
 - [Five-class internal rehearsal packet](qualification/operator-evaluation/five-class-internal-rehearsal-v1/README.md)
 - [Golden incident datasets](docs/architecture/golden-incidents.md)
 - [Provider qualification matrix](docs/qualification/public-srt-adapter-matrix.md)
-- [Robotweax SRT 0.2.6 qualification candidate](qualification/results/2026-09-27-srt-026/README.md)
+- [Robotweax Transport 0.2.6 qualification candidate](qualification/results/2026-09-27-srt-026/README.md)
 - [Retained cross-provider evidence](qualification/results/2026-08-28-macos-arm64-public-srt-interop.json)
 - [Retained sampling and lifecycle evidence](qualification/results/2026-08-28-macos-arm64-public-srt-runtime.json)
 - [Fabric-pinned Robotweax revision interop](qualification/results/2026-08-30-macos-arm64-public-srt-interop-e3d61f7.json)
@@ -212,7 +214,7 @@ The installed targets are `RobotweaxSRTTelemetry::core` and, when enabled,
 
 Before 2026-10-01 the project concentrated on a two-sided incident analyzer and
 an operator-evaluation study. That work is frozen as reference material and
-regression corpus for SRT Doctor. Its status at the time of freezing:
+regression corpus for the diagnostics tool. Its status at the time of freezing:
 
 **Pre-alpha / evidence foundation.** The repository currently contains the
 telemetry contract, provider model, versioned C ABI, a non-destructive delta
@@ -220,7 +222,7 @@ engine, a bounded in-memory recorder with versioned JSONL snapshot export, a
 local explainable incident-analysis candidate, an injected public SRT API
 adapter, schemas, and the validation plan. The adapter has deterministic
 header/signature coverage and live bidirectional self-loopback coverage for
-Robotweax SRT and Haivision SRT v1.5.5. Robotweax-to-Haivision interoperability
+Robotweax Transport and Haivision SRT v1.5.5. Robotweax-to-Haivision interoperability
 also passes in both caller/listener role combinations for the common nine-field
 Live/Message IPv4 loopback subset. An initial macOS arm64 candidate also covers
 sampling overhead and the required session-destroy-before-socket-close
@@ -228,7 +230,7 @@ lifecycle for both providers. Full field, controlled performance, and
 deployment-profile qualification remain open. The project intentionally does
 not yet contain a production agent, backend, dashboard, alert engine, or
 production RCA engine. A second exact macOS arm64 candidate now covers
-Robotweax SRT `e3d61f77e852001224b6586c63bcff46a3200223`, the revision
+Robotweax Transport `e3d61f77e852001224b6586c63bcff46a3200223`, the revision
 pinned by Intelligent Media Fabric, for the common loopback subset, lifecycle,
 and bidirectional Haivision interoperability. It does not inherit the older
 revision's incident-class claims, and Linux/IPv6/`fips0` remain open. The local
@@ -281,3 +283,5 @@ conducted internal sessions remain the next evidence step.
 ## Licence
 
 [MIT](LICENSE).
+
+SRT is a registered trademark of Haivision Systems Inc. [SRT Alliance trademark terms](https://srtalliance.org/membership-terms/).
