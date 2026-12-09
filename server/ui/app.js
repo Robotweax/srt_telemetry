@@ -1,4 +1,4 @@
-/* SRT Telemetry built-in UI.
+/* Telemetry for SRT built-in UI.
  *
  * Plain JavaScript, no dependencies, embedded in the HTTP library. Reads
  * /api/v1/snapshot, /api/v1/sources/{id}/history and /api/v1/events, then
@@ -1885,7 +1885,7 @@
           groupId !== undefined ? h('span', { class: 'faint', text: ' · ' }) : null,
           groupId !== undefined ? h('a', { href: `#/source/${groupId}`, text: `${name}: connection group` }) : null);
       }
-      document.title = `${path !== null ? `${name} · path ${path}` : name} · ${src.role} · SRT Telemetry`;
+      document.title = `${path !== null ? `${name} · path ${path}` : name} · ${src.role} · Telemetry for SRT`;
       put(head, h('h1', { text: path !== null ? `${name} · path ${path}` : name }), h('span', { class: 'role', text: src.role }),
         pathChip(src),
         h('span', { class: 'labels' }, sourceChips(src, key)),
@@ -2063,7 +2063,7 @@
         state.hover = null;
         hoverOwner = null;
         tooltip().classList.add('hidden');
-        document.title = 'SRT Telemetry';
+        document.title = 'Telemetry for SRT';
       },
     };
   }
