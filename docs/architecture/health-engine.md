@@ -107,7 +107,7 @@ stall) and a suggested knob with a direction and a value.
 | `overhead_budget_high` (absolute MAXBW) | MAXBW, increase | 1.25 × the sending rate, in bytes/s as SRTO_MAXBW takes it |
 | `overhead_budget_high` within the count window (or the aftermath, if longer) of an acknowledgement stall: `acknowledgements_stalled` | none: the burst repairs an outage's backlog; the budget did not run short | none |
 | `path_capacity_exceeded` | bitrate, decrease | 70 % of the estimated capacity |
-| `sender_backlog`, `sender_drops` | by evidence, first match: flow window shrank → `peer_read_stall`, receiving application; sending at an absolute MAXBW → MAXBW, increase; above the estimated capacity with loss reports in the gauge window, a rising RTT or congestion, and not in an acknowledgement stall's aftermath → bitrate, decrease; latency short for the RTT → latency, increase; retransmissions above 10 % with loss reports in the gauge window, not in an acknowledgement stall's aftermath → bitrate, decrease; otherwise `acknowledgements_stalled` (retransmissions without loss reports are the sender's timers re-sending what nobody acknowledges; the burst of reports and repairs when the path returns is the outage's aftermath, and it inflates the rate against a stale estimate) | 1.25 × offered rate (sent + dropped) in bytes/s; 70 % of capacity; latency as above; 80 % of the unique rate |
+| `sender_backlog`, `sender_drops` | by evidence, first match: flow window shrank → `peer_read_stall`, receiving application; sending at an absolute MAXBW or a corroborated growing capped queue → MAXBW, increase; above the estimated capacity with loss reports in the gauge window, a rising RTT or congestion, and not in an acknowledgement stall's aftermath → bitrate, decrease; latency short for the RTT with a live queue or recent sender drops → latency, increase; retransmissions above 10 % with loss reports in the gauge window, not in an acknowledgement stall's aftermath → bitrate, decrease; otherwise `acknowledgements_stalled` (retransmissions without loss reports are the sender's timers re-sending what nobody acknowledges; the burst of reports and repairs when the path returns is the outage's aftermath, and it inflates the rate against a stale estimate) | 1.25 × the larger of the cap and the offered rate (unique sent + dropped) in bytes/s; 70 % of capacity; latency as above; 80 % of the unique rate |
 | `peer_read_stall`, `application_read_stall` | receiving application, check | none |
 | `acknowledgements_stalled` | none: data waits without loss reports, so the path or the peer is not acknowledging (an outage); no setting fixes it | none |
 | receiver drops in the aftermath of a gap in arrivals longer than the latency (an outage), with no other drops in the count window | none: no retransmission recovers that gap | none |
@@ -117,6 +117,19 @@ window after their cause has gone. Judged again with the evidence of a
 healthy moment, they would get a wrong reason and knob (a Haivision receiver
 advised "raise the latency" 10 s after a 6 s outage). So:
 
+- **Sender queue evidence.** The backlog grade still uses the maximum buffer
+  ratio in the gauge window and drops in the count window. For latency advice
+  from that indicator, the latest buffer ratio must exceed Watch or the gauge
+  window must contain a sender drop. A new RTT peak after the queue drained
+  cannot explain old drops. The separate latency indicator grades as before.
+- **Absolute MAXBW.** A measured send rate reaching 90% of a known positive
+  cap establishes saturation. For at most one count window after that reading,
+  a lower rate still indicates the cap if unique traffic continues, the latest
+  buffer ratio is above Watch and higher than the oldest in the gauge window,
+  and there is no congestion signature or recent loss report. A shrinking
+  receive window takes priority. Only a measured rate refreshes the evidence.
+  A changed or unavailable cap or a reconnect clears the remembered timestamp.
+  These rules apply to both providers.
 - **Outage aftermath.** The *aftermath* of an outage lasts 2 s + latency +
   the sender's drop threshold (max(latency, 1 s)) + two sampling intervals:
   packets due during the gap arrive late, and the sender's stale backlog

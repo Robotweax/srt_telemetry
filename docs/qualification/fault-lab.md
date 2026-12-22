@@ -18,6 +18,11 @@ fault_lab --scenario rtt_step --timeline   # one scenario, verdict timeline
 fault_lab --scenario bandwidth_cap --trace # plus per-second metrics
 ```
 
+A single named scenario enforces its verdict, wrong-OK and advice checks on
+exit, just as a full run enforces its aggregate gate. An unknown name fails.
+The MAXBW scenario sets and reads back the cap at onset and the unlimited
+setting at reset. Either mismatch is a setup failure.
+
 ## Setup
 
 Each scenario connects a fresh SRT caller (the sender) to a listener (the

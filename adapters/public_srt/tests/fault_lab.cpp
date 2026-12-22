@@ -704,6 +704,15 @@ bool set_int(const SRTSOCKET socket, const SRT_SOCKOPT option, const int value)
     return srt_setsockflag(socket, option, &value, sizeof(value)) != SRT_ERROR;
 }
 
+bool set_max_bandwidth(const SRTSOCKET socket, const std::int64_t value)
+{
+    std::int64_t actual = 0;
+    int size = sizeof(actual);
+    return srt_setsockflag(socket, SRTO_MAXBW, &value, sizeof(value)) != SRT_ERROR &&
+           srt_getsockflag(socket, SRTO_MAXBW, &actual, &size) != SRT_ERROR &&
+           size == sizeof(actual) && actual == value;
+}
+
 Outcome run_scenario(const Scenario &scenario, const bool timeline, const bool trace_metrics)
 {
     Trace trace;
@@ -889,10 +898,11 @@ Outcome run_scenario(const Scenario &scenario, const bool timeline, const bool t
             fault_on = true;
             relay.set(scenario.fault);
             stalled = scenario.stall_receiver;
-            if (scenario.sender_max_bandwidth > 0)
+            if (scenario.sender_max_bandwidth > 0 && !set_max_bandwidth(caller, scenario.sender_max_bandwidth))
             {
-                const std::int64_t value = scenario.sender_max_bandwidth;
-                static_cast<void>(srt_setsockflag(caller, SRTO_MAXBW, &value, sizeof(value)));
+                std::cerr << scenario.name << ": cannot apply and verify SRTO_MAXBW\n";
+                outcome.setup_ok = false;
+                break;
             }
         }
         if (fault_on && !fault_off && !second_on && scenario.second_after > 0 && t >= onset + scenario.second_after)
@@ -905,10 +915,11 @@ Outcome run_scenario(const Scenario &scenario, const bool timeline, const bool t
             fault_off = true;
             relay.set(scenario.base);
             stalled = false;
-            if (scenario.sender_max_bandwidth > 0)
+            if (scenario.sender_max_bandwidth > 0 && !set_max_bandwidth(caller, -1))
             {
-                const std::int64_t value = -1;
-                static_cast<void>(srt_setsockflag(caller, SRTO_MAXBW, &value, sizeof(value)));
+                std::cerr << scenario.name << ": cannot reset and verify SRTO_MAXBW\n";
+                outcome.setup_ok = false;
+                break;
             }
         }
         poll_monitor(sender_monitor);
@@ -1107,8 +1118,7 @@ int main(const int argc, char **argv)
         const int needed = (t.faults * 9 + 9) / 10;
         return t.right >= needed && t.wrong_ok == 0 && t.control_ok && t.advice_right == t.advice_judged;
     };
-    const bool full = only.empty();
-    const bool passed = setup_ok && (!full || (gate(sender) && gate(receiver)));
+    const bool passed = !outcomes.empty() && setup_ok && gate(sender) && gate(receiver);
     std::cout << "GATE {\"provider\":\"" << provider_name << "\",\"sender\":{\"right\":" << sender.right
               << ",\"faults\":" << sender.faults << ",\"wrongOk\":" << sender.wrong_ok
               << ",\"controlOk\":" << (sender.control_ok ? "true" : "false") << ",\"advice\":\""
