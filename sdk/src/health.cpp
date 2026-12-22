@@ -1112,8 +1112,7 @@ Raw compute(const Evaluation &e, const std::size_t indicator)
         /* A peak in RTT while an old buffer peak or old drops are still
          * counted cannot explain those events once the queue has drained. */
         const bool live_queue = has_ratio && g.last[G_SEND_BUFFER_RATIO] > engine.thresholds[BACKLOG].watch;
-        const bool short_latency = (live_queue || recent_loss(engine, C_SENDER_DROP, engine.last_monotonic)) &&
-                                   e.has_latency && e.rtt > 0 &&
+        const bool short_latency = e.has_latency && e.rtt > 0 &&
                                    e.latency / e.rtt < engine.thresholds[LATENCY].watch;
         const double capacity = g.available[G_LINK_CAPACITY]
                                     ? g.sum[G_LINK_CAPACITY] / static_cast<double>(g.samples[G_LINK_CAPACITY])
@@ -1165,8 +1164,11 @@ Raw compute(const Evaluation &e, const std::size_t indicator)
              * queues. Without either, data waiting is an outage (below). */
             advice = bitrate_decrease(reason, 0.7 * capacity);
         }
-        else if (short_latency)
+        else if (short_latency &&
+                 (e.congested || live_queue || recent_loss(engine, C_SENDER_DROP, engine.last_monotonic)))
         {
+            /* Congestion has independent evidence and calls for less
+             * bitrate even when the local queue has already drained. */
             advice = latency_advice(e, reason, 0.0);
         }
         else if (unique_rate > 0 && rate - unique_rate > 0.1 * unique_rate &&

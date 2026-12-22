@@ -121,7 +121,9 @@ advised "raise the latency" 10 s after a 6 s outage). So:
   ratio in the gauge window and drops in the count window. For latency advice
   from that indicator, the latest buffer ratio must exceed Watch or the gauge
   window must contain a sender drop. A new RTT peak after the queue drained
-  cannot explain old drops. The separate latency indicator grades as before.
+  cannot explain old drops. Independent congestion evidence still calls for
+  less bitrate even with a drained sender queue, as in `outage_then_cap`.
+  The separate latency indicator grades as before.
 - **Absolute MAXBW.** A measured send rate reaching 90% of a known positive
   cap establishes saturation. For at most one count window after that reading,
   a lower rate still indicates the cap if unique traffic continues, the latest

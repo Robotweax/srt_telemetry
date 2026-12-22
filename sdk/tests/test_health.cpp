@@ -627,6 +627,25 @@ void test_sender_classes()
               "a real new backlog can diagnose a sustained latency problem");
     }
     {
+        /* A drained sender queue does not rule out a congested path.
+         * Old outage drops still lead the verdict while fresh loss reports
+         * and rising RTT identify a subsequent bottleneck. */
+        Run run(SENDER);
+        run.feed(clean, 3);
+        Condition outage = clean;
+        outage.send_buffer_ratio = 1.0;
+        run.feed(outage, 2);
+        outage.sender_drops_per_second = 500;
+        run.feed(outage, 2);
+        Condition cap = clean;
+        cap.rtt = 0.25;
+        cap.sender_loss_per_second = 150;
+        run.feed(cap, 8);
+        check(run.status.knob == ROBOTWEAX_SRT_TELEMETRY_KNOB_BITRATE &&
+                  run.status.reason == ROBOTWEAX_SRT_TELEMETRY_REASON_PATH_CONGESTED,
+              "sustained path congestion after an outage: lower bitrate, got " + describe(run.status));
+    }
+    {
         /* Review: after a stall, a different cause must get its own advice.
          * Concrete evidence wins at once; heavy retransmission (inferred)
          * once the stall's aftermath is over. */
