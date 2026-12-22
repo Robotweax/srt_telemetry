@@ -511,6 +511,76 @@ void test_sender_classes()
         check(!wrong, "after MAXBW is lifted: sender drops, nothing more to change, got " + describe(run.status));
     }
     {
+        /* A busy scheduler can depress a one-second rate well below
+         * MAXBW while the sender's pending queue continues to grow. */
+        Run run(SENDER);
+        robotweax_srt_telemetry_health_context_v1 context;
+        robotweax_srt_telemetry_health_context_init(&context);
+        context.connection = ROBOTWEAX_SRT_TELEMETRY_CONNECTION_CONNECTED;
+        context.flags = ROBOTWEAX_SRT_TELEMETRY_HEALTH_CONTEXT_BANDWIDTH_SETTINGS;
+        context.max_bandwidth_bytes_per_second = 350'000;
+        const auto configure = [&] {
+            check(robotweax_srt_telemetry_health_engine_set_context(run.engine, &context) ==
+                      ROBOTWEAX_SRT_TELEMETRY_OK, "configure MAXBW context");
+        };
+        configure();
+        Condition c = clean;
+        c.latency = 0.2;
+        c.packets_per_second = 265;
+        c.send_buffer_ratio = 1.5;
+        run.feed(c, 4);
+        c.packets_per_second = 155;
+        bool stable = true;
+        for (int i = 0; i < 30; ++i)
+        {
+            c.send_buffer_ratio += 0.06;
+            c.rtt = i == 16 ? 0.055 : 0.025;
+            run.feed(c, 0.1);
+            stable = stable && run.status.knob == ROBOTWEAX_SRT_TELEMETRY_KNOB_MAX_BANDWIDTH &&
+                     run.status.suggested_value > context.max_bandwidth_bytes_per_second;
+        }
+        check(stable, "a growing capped queue retains actionable MAXBW advice across pacing dips");
+        context.max_bandwidth_bytes_per_second = -1;
+        configure();
+        c.rtt = 0.06;
+        c.send_buffer_ratio = 0.05;
+        run.feed(c, 0.1);
+        check(run.status.knob == ROBOTWEAX_SRT_TELEMETRY_KNOB_NONE,
+              "cap lifted: a draining queue and one RTT spike do not justify more latency");
+        context.max_bandwidth_bytes_per_second = 350'000;
+        configure();
+        c.rtt = 0.025;
+        for (int i = 0; i < 30; ++i)
+        {
+            c.send_buffer_ratio += 0.05;
+            run.feed(c, 0.1);
+        }
+        check(run.status.knob != ROBOTWEAX_SRT_TELEMETRY_KNOB_MAX_BANDWIDTH,
+              "a replaced cap cannot reuse earlier saturation evidence");
+        c.packets_per_second = 265;
+        run.feed(c, 2);
+        c.packets_per_second = 155;
+        c.sender_loss_per_second = 5;
+        c.send_buffer_ratio += 0.1;
+        run.feed(c, 1.5);
+        check(run.status.knob != ROBOTWEAX_SRT_TELEMETRY_KNOB_MAX_BANDWIDTH,
+              "loss reports contradict an inferred cap");
+        c.sender_loss_per_second = 0;
+        for (int i = 0; i < 110; ++i)
+        {
+            c.send_buffer_ratio += 0.05;
+            run.feed(c, 0.1);
+        }
+        check(run.status.knob != ROBOTWEAX_SRT_TELEMETRY_KNOB_MAX_BANDWIDTH,
+              "queue growth alone cannot renew expired MAXBW evidence");
+        context.flags = 0;
+        configure();
+        c.packets_per_second = 265;
+        run.feed(c, 2);
+        check(run.status.knob != ROBOTWEAX_SRT_TELEMETRY_KNOB_MAX_BANDWIDTH,
+              "without a reported bandwidth setting there is no evidence for MAXBW");
+    }
+    {
         /* An outage seen from the sender: data waits without
          * acknowledgements, then the path returns with a burst of loss
          * reports, retransmissions and drops of the stale backlog. Not a
@@ -533,6 +603,47 @@ void test_sender_classes()
                               run.status.knob != ROBOTWEAX_SRT_TELEMETRY_KNOB_NONE);
         }
         check(!wrong, "drops after an acknowledgement stall: no knob, got " + describe(run.status));
+    }
+    {
+        Run run(SENDER);
+        run.feed(clean, 3);
+        Condition outage = clean;
+        outage.send_buffer_ratio = 1.0;
+        run.feed(outage, 2);
+        outage.sender_drops_per_second = 500;
+        run.feed(outage, 4);
+        run.feed(clean, 5);
+        Condition spike = clean;
+        spike.rtt = 0.055;
+        run.feed(spike, 0.1);
+        check(run.status.verdict == ROBOTWEAX_SRT_TELEMETRY_HEALTH_FAILING &&
+                  run.status.reason == ROBOTWEAX_SRT_TELEMETRY_REASON_ACKNOWLEDGEMENTS_STALLED &&
+                  run.status.knob == ROBOTWEAX_SRT_TELEMETRY_KNOB_NONE,
+              "an isolated RTT spike cannot relabel old drops after the send queue drained");
+        spike.rtt = 0.15;
+        spike.send_buffer_ratio = 1.0;
+        run.feed(spike, 3);
+        check(run.status.knob == ROBOTWEAX_SRT_TELEMETRY_KNOB_LATENCY,
+              "a real new backlog can diagnose a sustained latency problem");
+    }
+    {
+        /* A drained sender queue does not rule out a congested path.
+         * Old outage drops still lead the verdict while fresh loss reports
+         * and rising RTT identify a subsequent bottleneck. */
+        Run run(SENDER);
+        run.feed(clean, 3);
+        Condition outage = clean;
+        outage.send_buffer_ratio = 1.0;
+        run.feed(outage, 2);
+        outage.sender_drops_per_second = 500;
+        run.feed(outage, 2);
+        Condition cap = clean;
+        cap.rtt = 0.25;
+        cap.sender_loss_per_second = 150;
+        run.feed(cap, 8);
+        check(run.status.knob == ROBOTWEAX_SRT_TELEMETRY_KNOB_BITRATE &&
+                  run.status.reason == ROBOTWEAX_SRT_TELEMETRY_REASON_PATH_CONGESTED,
+              "sustained path congestion after an outage: lower bitrate, got " + describe(run.status));
     }
     {
         /* Review: after a stall, a different cause must get its own advice.

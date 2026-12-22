@@ -344,6 +344,9 @@ struct robotweax_srt_telemetry_health_engine
     bool ack_stall_seen = false;
     std::uint64_t ack_stall_last = 0;
     std::uint64_t last_sender_drop = 0; /* monotonic time of the latest */
+    /* Last gauge window that reached this absolute MAXBW. Only a
+     * measured rate can refresh this, never the inferred diagnosis. */
+    std::uint64_t last_at_cap = 0;
 
     Verdict verdict = UNKNOWN;
     /* The verdict before a group member's cap (equal to verdict otherwise). */
@@ -493,6 +496,7 @@ struct GaugeView
     std::array<double, GAUGES> sum{};
     std::array<std::size_t, GAUGES> samples{};
     std::array<double, GAUGES> last{};
+    double oldest_send_buffer_ratio = 0;
     /* Sent bits and covered time inside the gauge window. */
     double sent_bits = 0;
     double retransmitted_bits = 0;
@@ -500,6 +504,12 @@ struct GaugeView
     /* Unique packets inside the gauge window: recent activity. */
     double received_packets = 0;
     double sent_packets = 0;
+
+    bool at_cap(const std::int64_t bytes_per_second) const
+    {
+        return bytes_per_second > 0 && sent_interval > 0 &&
+               sent_bits / sent_interval >= 0.9 * static_cast<double>(bytes_per_second) * 8.0;
+    }
 };
 
 GaugeView gauge_view(const Engine &engine, const std::uint64_t now)
@@ -525,6 +535,10 @@ GaugeView gauge_view(const Engine &engine, const std::uint64_t now)
                 continue;
             }
             const auto v = it->gauges[g];
+            if (g == G_SEND_BUFFER_RATIO)
+            {
+                view.oldest_send_buffer_ratio = v; /* newest first */
+            }
             if (!view.available[g])
             {
                 view.last[g] = v; /* newest first */
@@ -1095,6 +1109,9 @@ Raw compute(const Evaluation &e, const std::size_t indicator)
         Advice advice;
         const auto reason = drops > 0 ? ROBOTWEAX_SRT_TELEMETRY_REASON_SENDER_DROPS
                                       : ROBOTWEAX_SRT_TELEMETRY_REASON_SENDER_BACKLOG;
+        /* A peak in RTT while an old buffer peak or old drops are still
+         * counted cannot explain those events once the queue has drained. */
+        const bool live_queue = has_ratio && g.last[G_SEND_BUFFER_RATIO] > engine.thresholds[BACKLOG].watch;
         const bool short_latency = e.has_latency && e.rtt > 0 &&
                                    e.latency / e.rtt < engine.thresholds[LATENCY].watch;
         const double capacity = g.available[G_LINK_CAPACITY]
@@ -1106,13 +1123,22 @@ Raw compute(const Evaluation &e, const std::size_t indicator)
         const auto max_bandwidth = engine.context.max_bandwidth_bytes_per_second;
         const bool bandwidth_known =
             (engine.context.flags & ROBOTWEAX_SRT_TELEMETRY_HEALTH_CONTEXT_BANDWIDTH_SETTINGS) != 0;
+        const auto cap = static_cast<double>(max_bandwidth) * 8.0;
+        /* Pacing jitter can depress the short-window rate even as the
+         * same capped queue grows. Require ongoing sends and corroborating
+         * buffer growth, and yield to evidence of a different bottleneck. */
+        const bool growing_at_cap = engine.last_at_cap != 0 &&
+                                    engine.last_monotonic - engine.last_at_cap <= engine.config.count_window_nano &&
+                                    live_queue && g.last[G_SEND_BUFFER_RATIO] > g.oldest_send_buffer_ratio &&
+                                    unique_rate > 0 && !e.congested &&
+                                    !recent_loss(engine, C_SENDER_LOSS, engine.last_monotonic);
         if (shrunk)
         {
             advice = {ROBOTWEAX_SRT_TELEMETRY_REASON_PEER_READ_STALL,
                       ROBOTWEAX_SRT_TELEMETRY_KNOB_RECEIVING_APPLICATION,
                       ROBOTWEAX_SRT_TELEMETRY_KNOB_DIRECTION_CHECK, 0.0};
         }
-        else if (bandwidth_known && max_bandwidth > 0 && rate >= 0.9 * static_cast<double>(max_bandwidth) * 8.0)
+        else if (bandwidth_known && max_bandwidth > 0 && (g.at_cap(max_bandwidth) || growing_at_cap))
         {
             /* What the application offers: what went out plus what the
              * sender dropped, at the average packet size. */
@@ -1121,7 +1147,7 @@ Raw compute(const Evaluation &e, const std::size_t indicator)
             const double dropped_rate = count_seconds > 0 ? drops * packet_bits / count_seconds : 0.0;
             advice = {reason, ROBOTWEAX_SRT_TELEMETRY_KNOB_MAX_BANDWIDTH,
                       ROBOTWEAX_SRT_TELEMETRY_KNOB_DIRECTION_INCREASE,
-                      round_up(1.25 * (unique_rate + dropped_rate) / 8.0, 1000.0)};
+                      round_up(1.25 * std::max(cap, unique_rate + dropped_rate) / 8.0, 1000.0)};
         }
         else if (capacity > 0 && rate / capacity > engine.thresholds[PATH].watch &&
                  (e.congested || recent_loss(engine, C_SENDER_LOSS, engine.last_monotonic) ||
@@ -1138,8 +1164,11 @@ Raw compute(const Evaluation &e, const std::size_t indicator)
              * queues. Without either, data waiting is an outage (below). */
             advice = bitrate_decrease(reason, 0.7 * capacity);
         }
-        else if (short_latency)
+        else if (short_latency &&
+                 (e.congested || live_queue || recent_loss(engine, C_SENDER_DROP, engine.last_monotonic)))
         {
+            /* Congestion has independent evidence and calls for less
+             * bitrate even when the local queue has already drained. */
             advice = latency_advice(e, reason, 0.0);
         }
         else if (unique_rate > 0 && rate - unique_rate > 0.1 * unique_rate &&
@@ -1542,6 +1571,11 @@ robotweax_srt_telemetry_health_engine_set_context(robotweax_srt_telemetry_health
         fresh.verdict_since = engine->verdict_since;
         *engine = std::move(fresh);
     }
+    if (context->max_bandwidth_bytes_per_second != engine->context.max_bandwidth_bytes_per_second ||
+        (context->flags & ROBOTWEAX_SRT_TELEMETRY_HEALTH_CONTEXT_BANDWIDTH_SETTINGS) == 0)
+    {
+        engine->last_at_cap = 0;
+    }
     engine->context = *context;
     engine->context.struct_size = sizeof(engine->context);
     return ROBOTWEAX_SRT_TELEMETRY_OK;
@@ -1755,6 +1789,13 @@ robotweax_srt_telemetry_health_engine_push(robotweax_srt_telemetry_health_engine
         engine->last_good = now;
 
         Evaluation e{*engine, gauge_view(*engine, now), receiver, false, 0.0, 0.0};
+        const auto maxbw = engine->context.max_bandwidth_bytes_per_second;
+        if (!receiver && maxbw > 0 &&
+            (engine->context.flags & ROBOTWEAX_SRT_TELEMETRY_HEALTH_CONTEXT_BANDWIDTH_SETTINGS) != 0 &&
+            e.gauges.at_cap(maxbw))
+        {
+            engine->last_at_cap = now;
+        }
         const auto latency_gauge = receiver ? G_RECEIVER_LATENCY : G_SENDER_LATENCY;
         if (e.gauges.available[latency_gauge] && e.gauges.available[G_RTT])
         {
