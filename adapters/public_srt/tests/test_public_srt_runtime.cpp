@@ -1307,12 +1307,23 @@ bool scenario_plain_and_disconnect()
     {
         const auto first = poll_monitor(*monitor);
         const auto &s = first.snapshot;
-        constexpr auto required =
+        constexpr auto all_required =
             ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_STATE |
             ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_REJECT_REASON |
             ROBOTWEAX_SRT_TELEMETRY_CONN_SETTINGS_FIELDS | ROBOTWEAX_SRT_TELEMETRY_CONN_KM_FIELDS |
             ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_PEER_SRT_VERSION |
             ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_LOCAL_SRT_VERSION;
+        /* SRTO_CRYPTOMODE exists only in an SRT built with the AEAD API
+         * (Haivision SRT without ENABLE_AEAD_API_PREVIEW has no such
+         * option), so its field is optional on a live connection; the fake
+         * provider in test_public_srt_connection covers its semantics. */
+        constexpr auto required = all_required & ~ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_CRYPTO_MODE;
+        if ((s.available_fields & ROBOTWEAX_SRT_TELEMETRY_CONN_FIELD_CRYPTO_MODE) != 0 &&
+            first.crypto_mode > ROBOTWEAX_SRT_TELEMETRY_CRYPTO_MODE_AES_GCM)
+        {
+            std::cerr << "FAIL: crypto mode out of range: " << first.crypto_mode << '\n';
+            ok = false;
+        }
         if ((s.available_fields & required) != required)
         {
             std::cerr << "FAIL: connection fields missing 0x" << std::hex
