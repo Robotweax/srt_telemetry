@@ -3226,8 +3226,10 @@ robotweax_srt_telemetry_error set_reference(robotweax_srt_telemetry_embed *embed
     if (embed == nullptr)
         return ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT;
     static_assert(ROBOTWEAX_SRT_TELEMETRY_RECORDING_SESSION_REF_CAPACITY ==
-                      ROBOTWEAX_SRT_TELEMETRY_SOURCE_BINDING_REF_CAPACITY,
-                  "both references share one grammar");
+                          ROBOTWEAX_SRT_TELEMETRY_SOURCE_BINDING_REF_CAPACITY &&
+                      ROBOTWEAX_SRT_TELEMETRY_SOURCE_SESSION_REF_CAPACITY ==
+                          ROBOTWEAX_SRT_TELEMETRY_SOURCE_BINDING_REF_CAPACITY,
+                  "both references share one grammar, and publish_identity copies either into the identity whole");
     std::string value;
     if (reference != nullptr)
     {

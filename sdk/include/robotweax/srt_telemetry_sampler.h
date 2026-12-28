@@ -472,8 +472,9 @@ extern "C"
         uint32_t reserved[2];
     } robotweax_srt_telemetry_source_identity_v1;
 
-    /* Copies a source's connection identity; NULL clears it. Thread-safe,
-     * forbidden from sampler callbacks. Removal forgets it. */
+    /* Copies a source's connection identity; NULL clears connection_seq and
+     * session_ref. binding_ref (identity v2) is left unchanged either way.
+     * Thread-safe, forbidden from sampler callbacks. Removal forgets it. */
     ROBOTWEAX_SRT_TELEMETRY_API robotweax_srt_telemetry_error robotweax_srt_telemetry_sampler_set_source_identity_v1(
         robotweax_srt_telemetry_sampler *sampler, uint64_t source_id,
         const robotweax_srt_telemetry_source_identity_v1 *identity);
@@ -494,7 +495,10 @@ extern "C"
      *
      * The v1 functions keep working: a v1 set, also one that clears with
      * NULL, leaves binding_ref unchanged. A v2 set replaces all three
-     * values; NULL clears all of them. padding and reserved must be zero. */
+     * values; NULL clears all of them. A host that sets bindings sets the
+     * identity with v2 at every new connection (or clears it), or the
+     * previous connection's binding stays current. padding and reserved
+     * must be zero. */
 #define ROBOTWEAX_SRT_TELEMETRY_SOURCE_BINDING_REF_CAPACITY 256u
     typedef struct robotweax_srt_telemetry_source_identity_v2
     {
