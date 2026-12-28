@@ -79,7 +79,7 @@ struct Source
     robotweax_srt_telemetry_standby_rtt_metadata_v1 standby_rtt_metadata{};
     std::uint64_t standby_rtt_updated_steady = 0;
     robotweax_srt_telemetry_peer_metadata_v1 peer_metadata{};
-    robotweax_srt_telemetry_source_identity_v1 identity{};
+    robotweax_srt_telemetry_source_identity_v2 identity{};
     robotweax_srt_telemetry_rtt_metadata_v1 rtt_metadata{};
     std::uint64_t rtt_updated_steady = 0;
     robotweax_srt_telemetry_group_send_metadata_v1 group_send_metadata{};
@@ -1807,6 +1807,7 @@ robotweax_srt_telemetry_error render_impl(robotweax_srt_telemetry_sampler *sampl
                 out.peer_metadata = source.peer_metadata;
                 out.connection_seq = source.identity.connection_seq;
                 out.session_ref = source.identity.session_ref;
+                out.binding_ref = source.identity.binding_ref;
                 out.group_send_capture_age_seconds =
                     static_cast<double>(now_steady - source.group_send_updated_steady) / 1e9;
                 out.has_ext = source.has_latest_ext;
@@ -2124,13 +2125,29 @@ bool fixed_text(const char *text, const std::size_t size, Allowed allowed)
     return std::all_of(text, text + length, allowed);
 }
 
-bool valid_identity(const robotweax_srt_telemetry_source_identity_v1 &identity)
+bool printable(const char c)
+{
+    return static_cast<unsigned char>(c) >= 0x20 && static_cast<unsigned char>(c) <= 0x7e;
+}
+
+/* Header, padding, reserved and session_ref, shared by v1 and v2. */
+template <typename Identity>
+bool valid_identity_common(const Identity &identity)
 {
     return identity.struct_size >= sizeof(identity) && identity.abi_version == ROBOTWEAX_SRT_TELEMETRY_ABI_VERSION &&
            std::all_of(std::begin(identity.padding), std::end(identity.padding), [](const auto b) { return b == 0; }) &&
            identity.reserved[0] == 0 && identity.reserved[1] == 0 &&
-           fixed_text(identity.session_ref, sizeof(identity.session_ref),
-                      [](const char c) { return static_cast<unsigned char>(c) >= 0x20 && static_cast<unsigned char>(c) <= 0x7e; });
+           fixed_text(identity.session_ref, sizeof(identity.session_ref), printable);
+}
+
+bool valid_identity(const robotweax_srt_telemetry_source_identity_v1 &identity)
+{
+    return valid_identity_common(identity);
+}
+
+bool valid_identity(const robotweax_srt_telemetry_source_identity_v2 &identity)
+{
+    return valid_identity_common(identity) && fixed_text(identity.binding_ref, sizeof(identity.binding_ref), printable);
 }
 
 bool observer_char(const char c)
@@ -2149,19 +2166,58 @@ bool valid_observer(const robotweax_srt_telemetry_observer_v1 &observer)
            std::string_view(observer.node) != "null" && std::string_view(observer.instance) != "null";
 }
 
-robotweax_srt_telemetry_source_identity_v1 no_identity()
+template <typename Identity>
+Identity no_identity()
 {
-    robotweax_srt_telemetry_source_identity_v1 identity{};
+    Identity identity{};
     identity.struct_size = sizeof(identity);
     identity.abi_version = ROBOTWEAX_SRT_TELEMETRY_ABI_VERSION;
     return identity;
 }
 
-} // namespace
+/* Stores what a set of that version carries: v1 never touches binding_ref,
+ * v2 replaces it too. NULL clears what the version carries. */
+void store_identity(robotweax_srt_telemetry_source_identity_v2 &stored,
+                    const robotweax_srt_telemetry_source_identity_v1 *identity)
+{
+    stored.connection_seq = identity != nullptr ? identity->connection_seq : 0;
+    std::memset(stored.session_ref, 0, sizeof(stored.session_ref));
+    if (identity != nullptr)
+        std::memcpy(stored.session_ref, identity->session_ref, sizeof(stored.session_ref));
+}
 
-extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_sampler_set_source_identity_v1(
-    robotweax_srt_telemetry_sampler *sampler, const std::uint64_t source_id,
-    const robotweax_srt_telemetry_source_identity_v1 *identity)
+void store_identity(robotweax_srt_telemetry_source_identity_v2 &stored,
+                    const robotweax_srt_telemetry_source_identity_v2 *identity)
+{
+    stored = no_identity<robotweax_srt_telemetry_source_identity_v2>();
+    if (identity != nullptr)
+    {
+        stored.connection_seq = identity->connection_seq;
+        std::memcpy(stored.session_ref, identity->session_ref, sizeof(stored.session_ref));
+        std::memcpy(stored.binding_ref, identity->binding_ref, sizeof(stored.binding_ref));
+    }
+}
+
+void load_identity(const robotweax_srt_telemetry_source_identity_v2 &stored,
+                   robotweax_srt_telemetry_source_identity_v1 &out)
+{
+    out = no_identity<robotweax_srt_telemetry_source_identity_v1>();
+    out.connection_seq = stored.connection_seq;
+    std::memcpy(out.session_ref, stored.session_ref, sizeof(out.session_ref));
+}
+
+void load_identity(const robotweax_srt_telemetry_source_identity_v2 &stored,
+                   robotweax_srt_telemetry_source_identity_v2 &out)
+{
+    out = no_identity<robotweax_srt_telemetry_source_identity_v2>();
+    out.connection_seq = stored.connection_seq;
+    std::memcpy(out.session_ref, stored.session_ref, sizeof(out.session_ref));
+    std::memcpy(out.binding_ref, stored.binding_ref, sizeof(out.binding_ref));
+}
+
+template <typename Identity>
+robotweax_srt_telemetry_error set_source_identity(robotweax_srt_telemetry_sampler *sampler,
+                                                  const std::uint64_t source_id, const Identity *identity)
 {
     if (sampler == nullptr)
         return ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT;
@@ -2173,19 +2229,13 @@ extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_sampler_set_sou
     const auto found = sampler->sources.find(source_id);
     if (found == sampler->sources.end())
         return ROBOTWEAX_SRT_TELEMETRY_NOT_FOUND;
-    auto &stored = found->second->identity;
-    stored = no_identity();
-    if (identity != nullptr)
-    {
-        stored.connection_seq = identity->connection_seq;
-        std::memcpy(stored.session_ref, identity->session_ref, sizeof(stored.session_ref));
-    }
+    store_identity(found->second->identity, identity);
     return ROBOTWEAX_SRT_TELEMETRY_OK;
 }
 
-extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_sampler_source_identity_v1(
-    robotweax_srt_telemetry_sampler *sampler, const std::uint64_t source_id,
-    robotweax_srt_telemetry_source_identity_v1 *identity)
+template <typename Identity>
+robotweax_srt_telemetry_error get_source_identity(robotweax_srt_telemetry_sampler *sampler,
+                                                  const std::uint64_t source_id, Identity *identity)
 {
     if (sampler == nullptr || identity == nullptr)
         return ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT;
@@ -2197,11 +2247,38 @@ extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_sampler_source_
     const auto found = sampler->sources.find(source_id);
     if (found == sampler->sources.end())
         return ROBOTWEAX_SRT_TELEMETRY_NOT_FOUND;
-    const auto &stored = found->second->identity;
-    *identity = no_identity();
-    identity->connection_seq = stored.connection_seq;
-    std::memcpy(identity->session_ref, stored.session_ref, sizeof(identity->session_ref));
+    load_identity(found->second->identity, *identity);
     return ROBOTWEAX_SRT_TELEMETRY_OK;
+}
+
+} // namespace
+
+extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_sampler_set_source_identity_v1(
+    robotweax_srt_telemetry_sampler *sampler, const std::uint64_t source_id,
+    const robotweax_srt_telemetry_source_identity_v1 *identity)
+{
+    return set_source_identity(sampler, source_id, identity);
+}
+
+extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_sampler_source_identity_v1(
+    robotweax_srt_telemetry_sampler *sampler, const std::uint64_t source_id,
+    robotweax_srt_telemetry_source_identity_v1 *identity)
+{
+    return get_source_identity(sampler, source_id, identity);
+}
+
+extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_sampler_set_source_identity_v2(
+    robotweax_srt_telemetry_sampler *sampler, const std::uint64_t source_id,
+    const robotweax_srt_telemetry_source_identity_v2 *identity)
+{
+    return set_source_identity(sampler, source_id, identity);
+}
+
+extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_sampler_source_identity_v2(
+    robotweax_srt_telemetry_sampler *sampler, const std::uint64_t source_id,
+    robotweax_srt_telemetry_source_identity_v2 *identity)
+{
+    return get_source_identity(sampler, source_id, identity);
 }
 
 extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_sampler_set_observer_v1(

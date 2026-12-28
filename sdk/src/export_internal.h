@@ -38,6 +38,7 @@ struct ExportSource
     /* Connection identity: 0 none reported; empty none. */
     std::uint64_t connection_seq = 0;
     std::string session_ref;
+    std::string binding_ref;
     bool has_raw = false;
     robotweax_srt_telemetry_raw_sample_v1 raw{};
     bool has_ext = false;

@@ -173,8 +173,10 @@ exports it (`sampler_set_observer_v1`, or `embed_export_observer_v1`), else
 - `connection_seq` (grows by one with each new connection of the source),
   `connected_at_unix_ms` (the current connection's start, wall clock of the
   latest sample minus the provider's connection age, while connected; it can
-  move by a few milliseconds between reads, so do not use it as a key) and `session_ref` (the host's session
-  reference), each `null` when unknown (`sampler_set_source_identity_v1`);
+  move by a few milliseconds between reads, so do not use it as a key), `session_ref` (the host's session
+  reference) and `binding_ref` (the control plane's route receiver binding, an
+  identifier, not a credential), each `null` when unknown
+  (`sampler_set_source_identity_v2`; v1 sets all but `binding_ref`);
 - `window` (when a window has closed): `start_unix_nano`, `end_unix_nano`,
   `start_unix_ms`, `end_unix_ms`, `samples`, `quality`, `metrics`;
 - `latest` (the latest sample): `observed_unix_nano`, `observed_unix_ms`,

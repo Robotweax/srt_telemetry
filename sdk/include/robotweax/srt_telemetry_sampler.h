@@ -484,6 +484,41 @@ extern "C"
         robotweax_srt_telemetry_sampler *sampler, uint64_t source_id,
         robotweax_srt_telemetry_source_identity_v1 *identity);
 
+    /* Version 2 of the connection identity adds binding_ref: the reference
+     * that binds the connection to a route receiver (control plane CP-C1 r14
+     * erratum E-5). It is an opaque identifier, never a credential, with the
+     * same grammar as session_ref: 1-256 bytes of printable ASCII,
+     * NUL-terminated, zero after the terminator; all zero when none. Never
+     * derived. Every telemetry reader sees it (JSON snapshot, HTTP history);
+     * it is not exported to Prometheus or OTLP.
+     *
+     * The v1 functions keep working: a v1 set, also one that clears with
+     * NULL, leaves binding_ref unchanged. A v2 set replaces all three
+     * values; NULL clears all of them. padding and reserved must be zero. */
+#define ROBOTWEAX_SRT_TELEMETRY_SOURCE_BINDING_REF_CAPACITY 256u
+    typedef struct robotweax_srt_telemetry_source_identity_v2
+    {
+        uint32_t struct_size, abi_version;
+        uint64_t connection_seq;
+        char session_ref[ROBOTWEAX_SRT_TELEMETRY_SOURCE_SESSION_REF_CAPACITY + 1];
+        char binding_ref[ROBOTWEAX_SRT_TELEMETRY_SOURCE_BINDING_REF_CAPACITY + 1];
+        uint8_t padding[6];
+        uint32_t reserved[2];
+    } robotweax_srt_telemetry_source_identity_v2;
+
+    /* Copies a source's connection identity including binding_ref; NULL
+     * clears it all. Thread-safe, forbidden from sampler callbacks. Removal
+     * forgets it. */
+    ROBOTWEAX_SRT_TELEMETRY_API robotweax_srt_telemetry_error robotweax_srt_telemetry_sampler_set_source_identity_v2(
+        robotweax_srt_telemetry_sampler *sampler, uint64_t source_id,
+        const robotweax_srt_telemetry_source_identity_v2 *identity);
+
+    /* The identity last set for the source, including binding_ref (all zero
+     * when none). Thread-safe, forbidden from sampler callbacks. */
+    ROBOTWEAX_SRT_TELEMETRY_API robotweax_srt_telemetry_error robotweax_srt_telemetry_sampler_source_identity_v2(
+        robotweax_srt_telemetry_sampler *sampler, uint64_t source_id,
+        robotweax_srt_telemetry_source_identity_v2 *identity);
+
     /* The process that observes the sources (as the 1alpha4 recording
      * header's observerNode and observerInstance), for the JSON snapshot and
      * the HTTP history. Exported only once a host sets it: it names the

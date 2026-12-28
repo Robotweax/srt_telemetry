@@ -1110,10 +1110,10 @@ void handle_request(Server &server, Connection &c, const Request &request)
         }
         /* The identity as of this read: the records may span earlier
          * connections of the source. */
-        robotweax_srt_telemetry_source_identity_v1 identity{};
+        robotweax_srt_telemetry_source_identity_v2 identity{};
         identity.struct_size = sizeof(identity);
         identity.abi_version = ROBOTWEAX_SRT_TELEMETRY_ABI_VERSION;
-        const bool has_identity = robotweax_srt_telemetry_sampler_source_identity_v1(server.config.sampler, id,
+        const bool has_identity = robotweax_srt_telemetry_sampler_source_identity_v2(server.config.sampler, id,
                                                                                      &identity) ==
                                   ROBOTWEAX_SRT_TELEMETRY_OK;
         robotweax_srt_telemetry_observer_v1 observer{};
@@ -1152,6 +1152,8 @@ void handle_request(Server &server, Connection &c, const Request &request)
             body += "null";
         body += ",\"session_ref\":";
         nullable(body, has_identity ? identity.session_ref : "");
+        body += ",\"binding_ref\":";
+        nullable(body, has_identity ? identity.binding_ref : "");
         body += ",\"more\":";
         body += more ? "true" : "false";
         if (more)

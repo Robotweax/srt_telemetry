@@ -1494,6 +1494,45 @@ void test_http_identity()
                   ROBOTWEAX_SRT_TELEMETRY_OK &&
               snapshot_json(embed).find("\"session_ref\":\"sha256:6b1f0c2e\"") != std::string::npos,
           "session reference in the snapshot at once");
+    check(snapshot_json(embed).find("\"session_ref\":\"sha256:6b1f0c2e\",\"binding_ref\":null") != std::string::npos,
+          "no binding yet: null after the session reference");
+    check(robotweax_srt_telemetry_embed_set_binding_ref(embed, first.sender, "br_9f2c") == ROBOTWEAX_SRT_TELEMETRY_OK &&
+              snapshot_json(embed).find("\"session_ref\":\"sha256:6b1f0c2e\",\"binding_ref\":\"br_9f2c\"") !=
+                  std::string::npos,
+          "binding in the snapshot at once, beside the session reference");
+    {
+        const std::string too_long(ROBOTWEAX_SRT_TELEMETRY_SOURCE_BINDING_REF_CAPACITY + 1, 'b');
+        const std::string longest(ROBOTWEAX_SRT_TELEMETRY_SOURCE_BINDING_REF_CAPACITY, 'b');
+        check(robotweax_srt_telemetry_embed_set_binding_ref(embed, first.sender, "") ==
+                      ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT &&
+                  robotweax_srt_telemetry_embed_set_binding_ref(embed, first.sender, "br\t1") ==
+                      ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT &&
+                  robotweax_srt_telemetry_embed_set_binding_ref(embed, first.sender, too_long.c_str()) ==
+                      ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT &&
+                  robotweax_srt_telemetry_embed_set_binding_ref(nullptr, first.sender, "br_1") ==
+                      ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT &&
+                  robotweax_srt_telemetry_embed_set_binding_ref(embed, first.receiver, "br_1") ==
+                      ROBOTWEAX_SRT_TELEMETRY_NOT_FOUND,
+              "bad bindings refused, never truncated");
+        check(snapshot_json(embed).find("\"binding_ref\":\"br_9f2c\"") != std::string::npos,
+              "a refused binding changes nothing");
+        check(robotweax_srt_telemetry_embed_set_binding_ref(embed, first.sender, longest.c_str()) ==
+                      ROBOTWEAX_SRT_TELEMETRY_OK &&
+                  robotweax_srt_telemetry_embed_set_binding_ref(embed, first.sender, nullptr) ==
+                      ROBOTWEAX_SRT_TELEMETRY_OK &&
+                  snapshot_json(embed).find("\"binding_ref\":null") != std::string::npos &&
+                  snapshot_json(embed).find("\"session_ref\":\"sha256:6b1f0c2e\"") != std::string::npos,
+              "a 256-byte binding is taken; NULL clears it and keeps the session reference");
+        check(robotweax_srt_telemetry_embed_set_binding_ref(embed, first.sender, "br_9f2c") ==
+                      ROBOTWEAX_SRT_TELEMETRY_OK &&
+                  robotweax_srt_telemetry_embed_set_session_ref(embed, first.sender, nullptr) ==
+                      ROBOTWEAX_SRT_TELEMETRY_OK &&
+                  snapshot_json(embed).find("\"session_ref\":null,\"binding_ref\":\"br_9f2c\"") !=
+                      std::string::npos &&
+                  robotweax_srt_telemetry_embed_set_session_ref(embed, first.sender, "sha256:6b1f0c2e") ==
+                      ROBOTWEAX_SRT_TELEMETRY_OK,
+              "clearing the session reference keeps the binding");
+    }
     check(robotweax_srt_telemetry_embed_export_observer_v1(embed, 1) == ROBOTWEAX_SRT_TELEMETRY_OK &&
               snapshot_json(embed).find("\"observer\":{\"node\":\"edge-fra-2\",\"instance\":\"i-1\"}") !=
                   std::string::npos,
@@ -1525,12 +1564,33 @@ void test_http_identity()
     json = snapshot_json(embed);
     check(json.find("\"session_ref\":null") != std::string::npos && json.find("\"id\":2,") == std::string::npos,
           "same source, no session reference on the new connection");
+    check(json.find("\"binding_ref\":null") != std::string::npos && json.find("br_9f2c") == std::string::npos,
+          "the new connection starts without the previous connection's binding");
+    check(robotweax_srt_telemetry_embed_set_binding_ref(embed, second.sender, "br_77aa") ==
+                  ROBOTWEAX_SRT_TELEMETRY_OK &&
+              snapshot_json(embed).find("\"connection_seq\":2,") != std::string::npos &&
+              snapshot_json(embed).find("\"binding_ref\":\"br_77aa\"") != std::string::npos,
+          "the new connection is stamped again");
 
     check(robotweax_srt_telemetry_embed_export_observer_v1(embed, 0) == ROBOTWEAX_SRT_TELEMETRY_OK &&
               snapshot_json(embed).find(",\"observer\":null,") != std::string::npos,
           "observer export turned off");
     robotweax_srt_telemetry_embed_stop(embed);
     second.stop();
+    /* The binding is for the snapshot and the history only, never a
+     * recording field. */
+    bool recorded = false;
+    bool binding_in_recording = false;
+    for (const auto &entry : std::filesystem::directory_iterator(directory))
+    {
+        for (const auto &line : read_lines(entry.path()))
+        {
+            recorded = true;
+            binding_in_recording = binding_in_recording || line.find("br_") != std::string::npos ||
+                                   line.find("binding") != std::string::npos;
+        }
+    }
+    check(recorded && !binding_in_recording, "recordings carry no binding");
     std::filesystem::remove_all(directory);
 }
 

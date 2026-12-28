@@ -20,6 +20,10 @@ _Static_assert(offsetof(robotweax_srt_telemetry_peer_metadata_v1, reserved) == 1
 _Static_assert(sizeof(robotweax_srt_telemetry_source_identity_v1) == 288, "source identity ABI");
 _Static_assert(offsetof(robotweax_srt_telemetry_source_identity_v1, session_ref) == 16, "session ref offset");
 _Static_assert(offsetof(robotweax_srt_telemetry_source_identity_v1, reserved) == 280, "identity reserved offset");
+_Static_assert(sizeof(robotweax_srt_telemetry_source_identity_v2) == 544, "source identity v2 ABI");
+_Static_assert(offsetof(robotweax_srt_telemetry_source_identity_v2, session_ref) == 16, "v2 session ref offset");
+_Static_assert(offsetof(robotweax_srt_telemetry_source_identity_v2, binding_ref) == 273, "v2 binding ref offset");
+_Static_assert(offsetof(robotweax_srt_telemetry_source_identity_v2, reserved) == 536, "v2 identity reserved offset");
 _Static_assert(sizeof(robotweax_srt_telemetry_observer_v1) == 152, "observer ABI");
 _Static_assert(offsetof(robotweax_srt_telemetry_observer_v1, instance) == 73, "observer instance offset");
 _Static_assert(offsetof(robotweax_srt_telemetry_observer_v1, reserved) == 144, "observer reserved offset");

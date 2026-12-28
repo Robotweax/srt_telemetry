@@ -249,6 +249,10 @@ struct Endpoint
     std::string session_ref;
     std::int32_t peer_group = -1;
     std::string path_label;
+    /* The control plane's route receiver binding (embed_set_binding_ref;
+     * members follow their group's). Snapshot and history only, never in a
+     * recording. */
+    std::string binding_ref;
     /* Connection identity for the snapshot and history: the number of
      * connections this source has had, whether it is connected now, and
      * what the sampler was last given. */
@@ -257,6 +261,7 @@ struct Endpoint
     bool identity_published = false;
     std::uint64_t published_seq = 0;
     std::string published_session_ref;
+    std::string published_binding_ref;
 
     /* Group endpoints. */
     std::unique_ptr<GroupLink> group;
@@ -1029,20 +1034,23 @@ void publish_identity(Embed &embed, Endpoint &endpoint)
         ++endpoint.connection_seq;
     endpoint.identity_connected = connected;
     if (!endpoint.added || (endpoint.identity_published && endpoint.published_seq == endpoint.connection_seq &&
-                            endpoint.published_session_ref == endpoint.session_ref))
+                            endpoint.published_session_ref == endpoint.session_ref &&
+                            endpoint.published_binding_ref == endpoint.binding_ref))
         return;
-    robotweax_srt_telemetry_source_identity_v1 identity{};
+    robotweax_srt_telemetry_source_identity_v2 identity{};
     identity.struct_size = sizeof(identity);
     identity.abi_version = ROBOTWEAX_SRT_TELEMETRY_ABI_VERSION;
     identity.connection_seq = endpoint.connection_seq;
     /* set_session_ref admits at most the capacity, so it always fits. */
     endpoint.session_ref.copy(identity.session_ref, sizeof(identity.session_ref) - 1);
-    if (robotweax_srt_telemetry_sampler_set_source_identity_v1(embed.sampler, endpoint.source_id, &identity) !=
+    endpoint.binding_ref.copy(identity.binding_ref, sizeof(identity.binding_ref) - 1);
+    if (robotweax_srt_telemetry_sampler_set_source_identity_v2(embed.sampler, endpoint.source_id, &identity) !=
         ROBOTWEAX_SRT_TELEMETRY_OK)
         return;
     try
     {
         endpoint.published_session_ref = endpoint.session_ref;
+        endpoint.published_binding_ref = endpoint.binding_ref;
         endpoint.published_seq = endpoint.connection_seq;
         endpoint.identity_published = true;
     }
@@ -1244,6 +1252,7 @@ Endpoint *member_endpoint(Embed &embed, Endpoint &group, const std::string &path
         /* The group's session reference now (none after its reconnect), not
          * the previous connection's. */
         slot->session_ref = group.session_ref;
+        slot->binding_ref = group.binding_ref;
         return slot.get();
     }
     try
@@ -1929,6 +1938,8 @@ void note_group_meta(Embed &embed, Endpoint &group)
         {
             if (member->session_ref != group.session_ref)
                 member->session_ref = group.session_ref;
+            if (member->binding_ref != group.binding_ref)
+                member->binding_ref = group.binding_ref;
         }
         catch (const std::bad_alloc &)
         {
@@ -2575,8 +2586,10 @@ robotweax_srt_telemetry_embed_attach(robotweax_srt_telemetry_embed *embed, const
         }
         embed->retired.erase(std::next(it).base());
         auto &continued = *embed->active.at(socket);
-        /* A new connection: the host sets its session reference again. */
+        /* A new connection: the host sets its session reference and
+         * binding again. */
         continued.session_ref.clear();
+        continued.binding_ref.clear();
         next_recording(*embed, continued, ROBOTWEAX_SRT_TELEMETRY_RECORDING_GROUP_NONE,
                        ROBOTWEAX_SRT_TELEMETRY_RECORDING_ROW_NONE);
         record(*embed, continued, first);
@@ -2818,6 +2831,7 @@ robotweax_srt_telemetry_embed_attach_group(robotweax_srt_telemetry_embed *embed,
         embed->retired.erase(std::next(it).base());
         auto &continued = *embed->active.at(group->group);
         continued.session_ref.clear();
+        continued.binding_ref.clear();
         continued.peer_group = -1;
         next_recording(*embed, continued, recording_group_type(continued.group->type),
                        ROBOTWEAX_SRT_TELEMETRY_RECORDING_ROW_GROUP);
@@ -3200,23 +3214,32 @@ robotweax_srt_telemetry_embed_note_peer_group_v1(robotweax_srt_telemetry_embed *
     return note_pending(*embed, socket, [&](Embed::PendingHandshake &pending) { pending.peer_group = peer_group; });
 }
 
-extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_embed_set_session_ref(
-    robotweax_srt_telemetry_embed *embed, const std::int32_t socket, const char *session_ref)
+namespace
+{
+
+/* embed_set_session_ref and embed_set_binding_ref: a reference of 1-256
+ * bytes of printable ASCII (refused, never truncated), or NULL to clear it,
+ * on an attached socket or group and its members. */
+robotweax_srt_telemetry_error set_reference(robotweax_srt_telemetry_embed *embed, const std::int32_t socket,
+                                            const char *reference, std::string Endpoint::*field)
 {
     if (embed == nullptr)
         return ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT;
+    static_assert(ROBOTWEAX_SRT_TELEMETRY_RECORDING_SESSION_REF_CAPACITY ==
+                      ROBOTWEAX_SRT_TELEMETRY_SOURCE_BINDING_REF_CAPACITY,
+                  "both references share one grammar");
     std::string value;
-    if (session_ref != nullptr)
+    if (reference != nullptr)
     {
-        const auto length = ::strnlen(session_ref, ROBOTWEAX_SRT_TELEMETRY_RECORDING_SESSION_REF_CAPACITY + 1);
+        const auto length = ::strnlen(reference, ROBOTWEAX_SRT_TELEMETRY_RECORDING_SESSION_REF_CAPACITY + 1);
         if (length == 0 || length > ROBOTWEAX_SRT_TELEMETRY_RECORDING_SESSION_REF_CAPACITY ||
-            !std::all_of(session_ref, session_ref + length,
+            !std::all_of(reference, reference + length,
                          [](const char c)
                          { return static_cast<unsigned char>(c) >= 0x20 && static_cast<unsigned char>(c) <= 0x7e; }))
             return ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT;
         try
         {
-            value.assign(session_ref, length);
+            value.assign(reference, length);
         }
         catch (const std::bad_alloc &)
         {
@@ -3232,13 +3255,13 @@ extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_embed_set_sessi
     try
     {
         auto &endpoint = *found->second;
-        endpoint.session_ref = value;
+        endpoint.*field = value;
         note_recording_meta(*embed, endpoint, endpoint.kind == EndpointKind::group ? endpoint.socket : -1);
         publish_identity(*embed, endpoint);
         if (endpoint.group)
             for (auto &[path, member] : endpoint.group->members)
             {
-                member->session_ref = value;
+                (*member).*field = value;
                 note_recording_meta(*embed, *member, endpoint.socket);
                 publish_identity(*embed, *member);
             }
@@ -3248,6 +3271,20 @@ extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_embed_set_sessi
         return ROBOTWEAX_SRT_TELEMETRY_ALLOCATION_FAILURE;
     }
     return ROBOTWEAX_SRT_TELEMETRY_OK;
+}
+
+} // namespace
+
+extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_embed_set_session_ref(
+    robotweax_srt_telemetry_embed *embed, const std::int32_t socket, const char *session_ref)
+{
+    return set_reference(embed, socket, session_ref, &Endpoint::session_ref);
+}
+
+extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_embed_set_binding_ref(
+    robotweax_srt_telemetry_embed *embed, const std::int32_t socket, const char *binding_ref)
+{
+    return set_reference(embed, socket, binding_ref, &Endpoint::binding_ref);
 }
 
 extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_embed_set_recording_callback(
