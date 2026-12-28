@@ -16,6 +16,7 @@ int main(void)
     robotweax_srt_telemetry_jsonl_export_config_v1 config;
     robotweax_srt_telemetry_jsonl_export_v3_options options;
     robotweax_srt_telemetry_jsonl_export_v4_options v4;
+    robotweax_srt_telemetry_jsonl_export_v5_options v5;
     size_t bytes = 0;
     int result = 0;
     if (strcmp(robotweax_srt_telemetry_version(), "0.1.0-alpha.0") != 0 ||
@@ -55,6 +56,17 @@ int main(void)
         ROBOTWEAX_SRT_TELEMETRY_OK)
     {
         result = 3;
+    }
+    memset(&v5, 0, sizeof(v5));
+    v5.struct_size = sizeof(v5);
+    v5.abi_version = ROBOTWEAX_SRT_TELEMETRY_ABI_VERSION;
+    v5.group_id = -1;
+    v5.peer_group_id = -1;
+    v5.binding_ref = "br_consumer";
+    if (robotweax_srt_telemetry_recorder_export_jsonl_v5(recorder, &config, &v5, sink, &bytes) !=
+        ROBOTWEAX_SRT_TELEMETRY_OK)
+    {
+        result = 4;
     }
     robotweax_srt_telemetry_recorder_destroy(recorder);
     return result;

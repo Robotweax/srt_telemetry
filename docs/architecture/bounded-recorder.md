@@ -159,6 +159,40 @@ times repeat across nodes or process restarts. Samples and health lines are
 `test_recording_schema.py` validates the output and refuses malformed
 observer fields and observer fields in `1alpha3`.
 
+## Schema 1alpha5
+
+`robotweax_srt_telemetry_recorder_export_jsonl_v5` writes schema `1alpha5`:
+`1alpha4` plus the recorder epoch (the option in
+[platform history identity](../proposals/platform-history-identity.md) §1) and
+the route receiver binding (CP-C1 r14 erratum E-5), so history can say which
+route receiver a recording belongs to and a reader can join samples across
+exports exactly. Samples and health lines are `1alpha4`'s, labelled `1alpha5`.
+
+- **`recordingId`**: 128 random bits as 32 lowercase hex. The SDK draws it
+  when the recorder is created and again at every `recorder_clear`, so a file
+  names its own epoch and a clear is visible. Push numbers count within it.
+  Without an entropy source the recorder has no epoch and the export returns
+  `INVALID_STATE`; older exports are unaffected.
+- **`firstSampleOrdinal`**: the push number of the first kept sample within
+  the epoch, as a decimal string (an unsigned 64-bit integer; strings because
+  JSON readers that use doubles lose precision above 2^53). It equals
+  `overwrittenCount` until that count saturates, so
+  `firstSampleOrdinal + sampleIndex` is a sample's push number.
+- **`bindingRef`**: the reference with which the control plane bound this
+  connection to a route receiver, 1–256 bytes of printable ASCII, or `null`
+  when none. It follows `sessionRef`'s grammar; an invalid value is refused
+  (`INVALID_ARGUMENT`), never shortened. It is an identifier, not a
+  credential, and a host takes it only from what its control plane issued,
+  never from what the peer sends. It links a recording to a receiver, so
+  readers that package cases should pseudonymise it as they do the observer.
+
+`jsonl_export_v5_options` has the `v4_options` layout followed by
+`binding_ref` (`NULL`: none). `sdk/tests/test_recording_1alpha5.cpp` checks the
+epoch (stable across exports, new after a clear, distinct per recorder), the
+ordinal of a full ring and the binding's values and refusals;
+`test_recording_schema.py` validates the output and refuses malformed epoch
+and binding fields and those fields in `1alpha4`.
+
 The [embedding library](embedding.md#recordings) uses one recorder per source
 to write recordings (`jsonl=DIR`): the same export, written as a complete file
 when a socket is detached, when its source is removed and at stop. The SDK

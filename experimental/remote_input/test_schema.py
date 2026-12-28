@@ -108,6 +108,6 @@ for n in [0, maximum-1, maximum, maximum+1]:
 old = jsonschema.Draft202012Validator(json.loads(
     (base.parents[1]/'schema/telemetry-jsonl-line.schema.json').read_text()))
 for row in rows:
-    assert list(old.iter_errors(row)), 'draft must not masquerade as 1alpha1-4'
+    assert list(old.iter_errors(row)), 'draft must not masquerade as 1alpha1-5'
 print(f'PASS3 closed draft lines, neutral context/u64s/opaque origin, null versus epoch0, '
       f'{len(bad_rows)} negatives; old recording schema rejects draft')

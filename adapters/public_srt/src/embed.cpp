@@ -336,6 +336,8 @@ struct Recording
     bool v4 = false;
     std::string observer_node;
     std::string observer_instance;
+    /* 1alpha5 (a superset of 1alpha4): set at creation, then read-only. */
+    bool v5 = false;
     /* 1alpha3: the source is connected this tick, so its samples carry
      * their connection age (embed lock). */
     bool connected = false;
@@ -343,6 +345,9 @@ struct Recording
      * by the writer (meta_mutex). */
     std::mutex meta_mutex;
     std::string session_ref;
+    /* 1alpha5: the binding the recording started with (changed in place
+     * only while nothing is recorded yet). */
+    std::string binding_ref;
     std::string path_label;
     std::int32_t group_id = -1;
     std::int32_t peer_group_id = -1;
@@ -671,7 +676,37 @@ bool write_recording(const Embed &embed, Recording &recording)
     {
         ok = false;
     }
-    if (recording.v4)
+    if (recording.v5)
+    {
+        robotweax_srt_telemetry_jsonl_export_v5_options options{};
+        options.struct_size = sizeof(options);
+        options.abi_version = ROBOTWEAX_SRT_TELEMETRY_ABI_VERSION;
+        options.group_type = recording.group_type;
+        options.group_row = recording.group_row;
+        options.health_lines = 1;
+        std::string session_ref;
+        std::string binding_ref;
+        try
+        {
+            std::lock_guard lock(recording.meta_mutex);
+            session_ref = recording.session_ref;
+            binding_ref = recording.binding_ref;
+            options.group_id = recording.group_id;
+            options.peer_group_id = recording.peer_group_id;
+            options.path_label_length = path_label_bytes(recording, options.path_label);
+        }
+        catch (const std::bad_alloc &)
+        {
+            ok = false;
+        }
+        options.session_ref = session_ref.empty() ? nullptr : session_ref.c_str();
+        options.binding_ref = binding_ref.empty() ? nullptr : binding_ref.c_str();
+        options.observer_node = recording.observer_node.empty() ? nullptr : recording.observer_node.c_str();
+        options.observer_instance = recording.observer_instance.empty() ? nullptr : recording.observer_instance.c_str();
+        ok = ok && robotweax_srt_telemetry_recorder_export_jsonl_v5(recording.recorder, &config, &options, file_sink,
+                                                                    &sink) == ROBOTWEAX_SRT_TELEMETRY_OK;
+    }
+    else if (recording.v4)
     {
         robotweax_srt_telemetry_jsonl_export_v4_options options{};
         options.struct_size = sizeof(options);
@@ -915,7 +950,10 @@ robotweax_srt_telemetry_error start_recording(Embed &embed, const Endpoint &endp
         recording->directory = embed.config.recording_directory;
         recording->v2 = embed.config.recording_schema != ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_1ALPHA1;
         recording->v3 = embed.config.recording_schema >= ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_1ALPHA3;
-        recording->v4 = embed.config.recording_schema == ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_1ALPHA4;
+        recording->v4 = embed.config.recording_schema >= ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_1ALPHA4;
+        recording->v5 = embed.config.recording_schema == ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_1ALPHA5;
+        if (recording->v5)
+            recording->binding_ref = endpoint.binding_ref;
         if (recording->v4)
         {
             recording->observer_node = embed.observer_node;
@@ -1903,11 +1941,43 @@ void record_health(Embed &embed)
  * label. Lock held. */
 void note_recording_meta(Embed &embed, Endpoint &endpoint, const std::int32_t group_socket, bool gone = false)
 {
-    const auto found = embed.recordings.find(endpoint.source_id);
+    auto found = embed.recordings.find(endpoint.source_id);
     if (found == embed.recordings.end() || !found->second->v3)
         return;
-    auto &recording = *found->second;
     gone = gone || endpoint.retired;
+    /* 1alpha5: one recording, one binding. A new binding (or a clear) on a
+     * live source finishes the recording and starts the next; while nothing
+     * is recorded yet (a relay stamps it right after attach) it is taken in
+     * place. The writer reads it under meta_mutex. */
+    if (found->second->v5 && !gone)
+    {
+        bool changed = false;
+        {
+            std::lock_guard lock(found->second->meta_mutex);
+            changed = found->second->binding_ref != endpoint.binding_ref;
+        }
+        if (changed && found->second->pushed.load(std::memory_order_relaxed) != 0)
+        {
+            const auto group_type = found->second->group_type;
+            const auto group_row = found->second->group_row;
+            next_recording(embed, endpoint, group_type, group_row);
+            found = embed.recordings.find(endpoint.source_id);
+            if (found == embed.recordings.end())
+                return;
+        }
+        else if (changed)
+        {
+            try
+            {
+                std::lock_guard lock(found->second->meta_mutex);
+                found->second->binding_ref = endpoint.binding_ref;
+            }
+            catch (const std::bad_alloc &)
+            {
+            }
+        }
+    }
+    auto &recording = *found->second;
     recording.connected = !gone && endpoint.context.connection == ROBOTWEAX_SRT_TELEMETRY_CONNECTION_CONNECTED;
     std::lock_guard lock(recording.meta_mutex);
     if (!gone)
@@ -2239,8 +2309,10 @@ robotweax_srt_telemetry_embed_config_parse(robotweax_srt_telemetry_embed_config_
         }
         else if (key == "jsonl_schema" && has_value)
         {
-            ok = value == "1alpha1" || value == "1alpha2" || value == "1alpha3" || value == "1alpha4";
-            parsed.recording_schema = value == "1alpha4"   ? ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_1ALPHA4
+            ok = value == "1alpha1" || value == "1alpha2" || value == "1alpha3" || value == "1alpha4" ||
+                 value == "1alpha5";
+            parsed.recording_schema = value == "1alpha5"   ? ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_1ALPHA5
+                                      : value == "1alpha4" ? ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_1ALPHA4
                                       : value == "1alpha3" ? ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_1ALPHA3
                                       : value == "1alpha2" ? ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_1ALPHA2
                                                            : ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_1ALPHA1;
@@ -2313,7 +2385,7 @@ robotweax_srt_telemetry_embed_start(const robotweax_srt_telemetry_embed_config_v
         !terminated(config->name, sizeof(config->name)) || !printable(config->name) ||
         !terminated(config->recording_directory, sizeof(config->recording_directory)) ||
         config->recording_seconds > maximum_recording_seconds ||
-        config->recording_schema > ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_1ALPHA4 ||
+        config->recording_schema > ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_1ALPHA5 ||
         !terminated(config->provider_version, sizeof(config->provider_version)) ||
         !printable(config->provider_version) ||
         !terminated(config->provider_revision, sizeof(config->provider_revision)) ||

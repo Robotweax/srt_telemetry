@@ -615,6 +615,53 @@ extern "C"
         const robotweax_srt_telemetry_jsonl_export_v4_options *options, robotweax_srt_telemetry_jsonl_sink sink,
         void *user_data);
 
+    /* ------------------------------------------------ recording schema 1alpha5
+     * 1alpha4 plus, in the header, the recorder epoch (recordingId,
+     * firstSampleOrdinal) and the route receiver binding (bindingRef, CP-C1
+     * r14 erratum E-5), docs/architecture/bounded-recorder.md#schema-1alpha5.
+     *
+     * recordingId: 128 random bits as 32 lowercase hex, drawn by the SDK when
+     * the recorder is created and again at every recorder_clear, so a file
+     * names its own epoch. firstSampleOrdinal: the push number (since that
+     * draw) of the first kept sample, as a decimal string;
+     * overwrittenCount + sampleIndex keeps meaning what it means in
+     * 1alpha3. */
+
+    /* The 1alpha4 options, then the binding. */
+    typedef struct robotweax_srt_telemetry_jsonl_export_v5_options
+    {
+        uint32_t struct_size;
+        uint32_t abi_version;
+        /* As in v4_options. */
+        uint32_t group_type;
+        uint32_t group_row;
+        uint32_t health_lines;
+        uint32_t path_label_length;
+        uint8_t path_label[ROBOTWEAX_SRT_TELEMETRY_RECORDING_PATH_LABEL_CAPACITY];
+        int32_t group_id;
+        int32_t peer_group_id;
+        uint64_t reserved[2];
+        const char *session_ref;
+        const char *observer_node;
+        const char *observer_instance;
+        /* The reference with which the control plane bound this connection
+         * to a route receiver: 1..256 bytes of printable ASCII (refused,
+         * never truncated), NULL when none. An identifier, not a credential;
+         * a host takes it only from what its control plane issued, never
+         * from what the peer sends. */
+        const char *binding_ref;
+    } robotweax_srt_telemetry_jsonl_export_v5_options;
+
+    /* Exports schema 1alpha5: everything 1alpha4 carries, and in the header
+     * recordingId, firstSampleOrdinal and bindingRef (null when not given).
+     * INVALID_STATE when the recorder has no epoch, which happens only when
+     * the system had no entropy source at create or clear. */
+    ROBOTWEAX_SRT_TELEMETRY_API robotweax_srt_telemetry_error robotweax_srt_telemetry_recorder_export_jsonl_v5(
+        const robotweax_srt_telemetry_recorder *recorder,
+        const robotweax_srt_telemetry_jsonl_export_config_v1 *config,
+        const robotweax_srt_telemetry_jsonl_export_v5_options *options, robotweax_srt_telemetry_jsonl_sink sink,
+        void *user_data);
+
 #ifdef __cplusplus
 }
 #endif

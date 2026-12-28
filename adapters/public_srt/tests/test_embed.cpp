@@ -27,6 +27,7 @@
 #include <iostream>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -1266,6 +1267,92 @@ void test_recording_1alpha4_observer()
     std::filesystem::remove_all(directory);
 }
 
+/* Recording schema 1alpha5: the binding a recording started with, and one
+ * recording per binding. A binding stamped right after attach is taken in
+ * place; a later change or a clear finishes the recording and starts the
+ * next. */
+void test_recording_1alpha5_binding()
+{
+    const auto directory = std::filesystem::temp_directory_path() /
+                           ("srt-telemetry-embed-1alpha5-" + std::to_string(::getpid()));
+    std::filesystem::remove_all(directory);
+    std::filesystem::create_directories(directory);
+    auto config = base_config();
+    const auto spec = "off,name=cam-9,jsonl=" + directory.string() + ",linger_s=0,jsonl_schema=1alpha5";
+    check(robotweax_srt_telemetry_embed_config_parse(&config, spec.c_str()) == ROBOTWEAX_SRT_TELEMETRY_OK &&
+              config.recording_schema == ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_1ALPHA5,
+          "jsonl_schema=1alpha5 parses");
+    auto too_new = base_config();
+    too_new.recording_schema = ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_1ALPHA5 + 1;
+    robotweax_srt_telemetry_embed *refused = nullptr;
+    check(robotweax_srt_telemetry_embed_start(&too_new, &refused) == ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT &&
+              refused == nullptr,
+          "a recording schema after 1alpha5 is refused");
+    robotweax_srt_telemetry_embed *embed = nullptr;
+    check(robotweax_srt_telemetry_embed_start(&config, &embed) == ROBOTWEAX_SRT_TELEMETRY_OK, "1alpha5 start");
+    if (embed == nullptr)
+        return;
+    check(robotweax_srt_telemetry_embed_set_observer_v1(embed, "edge-fra-2", "inst-1") == ROBOTWEAX_SRT_TELEMETRY_OK,
+          "1alpha5 observer set");
+    RecordingEvents events;
+    check(robotweax_srt_telemetry_embed_set_recording_callback(embed, RecordingEvents::callback, &events) ==
+              ROBOTWEAX_SRT_TELEMETRY_OK,
+          "1alpha5 recording callback");
+    Stream first;
+    check(first.open(nullptr) &&
+              robotweax_srt_telemetry_embed_attach(embed, first.sender, ROBOTWEAX_SRT_TELEMETRY_ENDPOINT_ROLE_SENDER,
+                                                   nullptr, 0) == ROBOTWEAX_SRT_TELEMETRY_OK &&
+              robotweax_srt_telemetry_embed_set_binding_ref(embed, first.sender, "br_a") ==
+                  ROBOTWEAX_SRT_TELEMETRY_OK,
+          "attached and stamped at once");
+    first.start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    check(robotweax_srt_telemetry_embed_set_binding_ref(embed, first.sender, "br_a") == ROBOTWEAX_SRT_TELEMETRY_OK,
+          "the same binding again");
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    check(robotweax_srt_telemetry_embed_set_binding_ref(embed, first.sender, "br_b") == ROBOTWEAX_SRT_TELEMETRY_OK,
+          "a new binding");
+    check(wait_until([&] { return events.size() >= 1; }, 5'000) &&
+              (events.at(0).flags & ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_FINAL) != 0,
+          "the first binding's recording is written as final");
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    check(robotweax_srt_telemetry_embed_set_binding_ref(embed, first.sender, nullptr) == ROBOTWEAX_SRT_TELEMETRY_OK,
+          "binding cleared");
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    /* A first binding after samples without one: also a new recording. */
+    check(robotweax_srt_telemetry_embed_set_binding_ref(embed, first.sender, "br_c") == ROBOTWEAX_SRT_TELEMETRY_OK,
+          "bound again after the clear");
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    robotweax_srt_telemetry_embed_stop(embed);
+    first.stop();
+    std::map<std::string, std::size_t> by_binding;
+    std::set<std::string> epochs;
+    std::size_t files = 0;
+    for (const auto &file : recordings_in(directory))
+    {
+        const auto lines = read_lines(file);
+        if (lines.empty())
+            continue;
+        ++files;
+        ++by_binding[json_field(lines[0], "bindingRef")];
+        epochs.insert(json_field(lines[0], "recordingId"));
+        check(json_field(lines[0], "schemaVersion") == "1alpha5" && json_field(lines[0], "recordingId").size() == 32 &&
+                  json_field(lines[0], "firstSampleOrdinal") == "0" && json_field(lines[0], "recordCount") != "0" &&
+                  json_field(lines[0], "observerNode") == "edge-fra-2",
+              "1alpha5 header: " + lines[0]);
+        bool samples_1alpha5 = true;
+        for (std::size_t i = 1; i < lines.size(); ++i)
+            samples_1alpha5 = samples_1alpha5 && json_field(lines[i], "schemaVersion") == "1alpha5";
+        check(samples_1alpha5, "every line of a 1alpha5 recording is 1alpha5: " + file.string());
+    }
+    /* A tick between attach and the stamp can record a few samples without
+     * a binding first: then one more (null) recording precedes br_a. */
+    check(by_binding["br_a"] == 1 && by_binding["br_b"] == 1 && by_binding["br_c"] == 1 &&
+              (by_binding["null"] == 1 || by_binding["null"] == 2) && epochs.size() == files,
+          "one recording per binding, each its own epoch: " + std::to_string(files) + " files");
+    std::filesystem::remove_all(directory);
+}
+
 /* The recording callback may call into the embed, also while stop runs;
  * clearing the callback waits for a running call. */
 struct ReentrantCallback
@@ -1855,6 +1942,7 @@ int main()
     test_recording_1alpha3_pair();
     test_recording_1alpha3_continuation();
     test_recording_1alpha4_observer();
+    test_recording_1alpha5_binding();
     test_recording_callback_reentry();
     test_thread_names();
 #if defined(ROBOTWEAX_SRT_PEER_IDENTITY_VERSION) && defined(ROBOTWEAX_SRT_PEER_HANDSHAKE_VERSION)

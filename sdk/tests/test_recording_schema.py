@@ -1,4 +1,4 @@
-"""Validates the 1alpha2, 1alpha3 and 1alpha4 recordings the recorder writes against the
+"""Validates the 1alpha2 to 1alpha5 recordings the recorder writes against the
 JSONL line schema, and that the schema refuses malformed 1alpha3 headers."""
 import copy
 import json
@@ -26,12 +26,13 @@ for executable in sys.argv[1:]:
                 obj = json.loads(line)
                 validator.validate(obj)
                 counts[obj['schemaVersion']] = counts.get(obj['schemaVersion'], 0) + 1
-                if obj['kind'] == 'robotweax-srt-telemetry-recording' and obj['schemaVersion'] in ('1alpha3', '1alpha4'):
+                if obj['kind'] == 'robotweax-srt-telemetry-recording' and obj['schemaVersion'] in ('1alpha3', '1alpha4', '1alpha5'):
                     headers[path.stem] = obj
 assert counts.get('1alpha2', 0) > 10, counts
 assert counts.get('1alpha3', 0) > 10, counts
 assert counts.get('1alpha4', 0) >= 4, counts
-assert set(headers) == {'plain', 'group', 'member', 'observer', 'unknown'}, headers.keys()
+assert counts.get('1alpha5', 0) >= 4, counts
+assert set(headers) == {'plain', 'group', 'member', 'observer', 'unknown', 'binding', 'unbound'}, headers.keys()
 
 # Synthetic refusals: each must fail validation.
 bad = [
@@ -48,6 +49,15 @@ bad = [
     ('observer', 'observerNode', ''),
     ('observer', 'observerNode', 'edge fra'),
     ('observer', 'observerInstance', 'x' * 65),
+    ('binding', 'bindingRef', ''),              # 1..256 printable
+    ('binding', 'bindingRef', 'br\t1'),
+    ('binding', 'bindingRef', 'b' * 257),
+    ('binding', 'recordingId', None),           # always known
+    ('binding', 'recordingId', 'ABCDEF0123456789abcdef0123456789'),  # lowercase hex
+    ('binding', 'recordingId', '0' * 31),
+    ('binding', 'firstSampleOrdinal', 3),       # a decimal string
+    ('binding', 'firstSampleOrdinal', '03'),
+    ('binding', 'firstSampleOrdinal', '-1'),
 ]
 for name, key, value in bad:
     obj = copy.deepcopy(headers[name])
@@ -65,4 +75,14 @@ for key in ('observerNode', 'observerInstance'):
     obj = copy.deepcopy(headers['plain'])
     obj[key] = 'edge-fra-2'
     assert not validator.is_valid(obj), f'{key} is not a 1alpha3 field'
+for key in ('recordingId', 'firstSampleOrdinal', 'bindingRef'):
+    obj = copy.deepcopy(headers['binding'])
+    del obj[key]
+    assert not validator.is_valid(obj), f'{key} is required in 1alpha5'
+    obj = copy.deepcopy(headers['observer'])
+    obj[key] = headers['binding'][key]
+    assert not validator.is_valid(obj), f'{key} is not a 1alpha4 field'
+obj = copy.deepcopy(headers['binding'])
+obj['bindingRef'] = 'b' * 256
+assert validator.is_valid(obj), '256 bytes are a valid binding'
 print(f'{counts} recording lines validate against the schema; {len(bad)} malformed headers refused')
