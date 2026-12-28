@@ -432,6 +432,23 @@ robotweax_srt_telemetry_embed_set_observer_v1(telemetry, "edge-fra-2", instance_
 - There is no spec option for it: the embed config's layout is fixed, and a
   host that knows its node and instance calls the function.
 
+### The binding and the epoch (schema 1alpha5)
+
+`jsonl_schema=1alpha5` (`ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_1ALPHA5`) is
+`1alpha4` plus each recording's epoch and its route receiver binding
+([format](bounded-recorder.md#schema-1alpha5)). It stays opt-in until SRT
+Doctor reads it. The binding is the one `embed_set_binding_ref` set, with one
+rule that keeps history exact: **one recording, one binding**.
+
+- A binding set while the source has recorded nothing yet (a relay stamps it
+  right after attach) is taken by the current recording.
+- A binding that changes later, or is cleared, finishes the recording (written
+  as final, with the old binding) and starts the next with the new value, or
+  `null` after a clear. Setting the same value again changes nothing.
+- A new connection already starts a new recording, and a continued handle
+  starts with no binding, so the host stamps it again at each admission.
+  Members follow their group's binding and split with it.
+
 ### Connection identity in the snapshot
 
 Every source in the JSON snapshot and the HTTP history carries

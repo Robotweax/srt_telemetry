@@ -73,6 +73,7 @@ extern "C"
 #define ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_1ALPHA3 3u
 /* 1alpha3 plus the observer node and instance (srt_telemetry#60). */
 #define ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_1ALPHA4 4u
+#define ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_1ALPHA5 5u
 
 /* embed_config_v1.flags */
 /* No HTTP server (OTLP only, or a host that serves the sampler itself). */
@@ -149,7 +150,14 @@ extern "C"
          * (embed_set_session_ref), group IDs and negotiated path labels: what
          * pairs the two ends' recordings of one session.
          * ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_1ALPHA4 adds the observer
-         * that wrote the recording (embed_set_observer_v1). */
+         * that wrote the recording (embed_set_observer_v1).
+         * ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_1ALPHA5 adds the recorder
+         * epoch (recordingId, firstSampleOrdinal) and the route receiver
+         * binding (embed_set_binding_ref) as it was when the recording
+         * started: a binding that changes or is cleared on a source that has
+         * recorded samples finishes that recording (written as final) and
+         * starts the next, so one recording never mixes bindings. Only for a
+         * reader that accepts 1alpha5. */
         uint32_t recording_schema;
         /* Recording header metadata, printable ASCII: the SRT library version
          * (robotweax_srt_telemetry_host_embed_functions fills it from srt.h)
@@ -185,7 +193,7 @@ extern "C"
      * line, trimmed), host=NAME (allowed host name; repeatable), otlp=URL,
      * otlp_interval_ms=N, history_s=N, linger_s=N, stream_id (label sources
      * with their stream ID), no_ui, jsonl=DIR (recordings), jsonl_s=N
-     * (recording ring), jsonl_schema=1alpha1|1alpha2|1alpha3|1alpha4, provider_revision=REV.
+     * (recording ring), jsonl_schema=1alpha1|1alpha2|1alpha3|1alpha4|1alpha5, provider_revision=REV.
      * A bare port binds 127.0.0.1, ":port" every interface; "off" needs
      * otlp= or jsonl=. INVALID_ARGUMENT names nothing; the spec
      * is short enough to check by eye. */

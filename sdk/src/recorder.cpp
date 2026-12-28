@@ -8,6 +8,7 @@
 #include <limits>
 #include <locale>
 #include <mutex>
+#include <random>
 #include <new>
 #include <sstream>
 #include <string>
@@ -74,10 +75,35 @@ struct robotweax_srt_telemetry_recorder
      * how many were dropped from the front. */
     std::deque<HealthCell> health;
     std::uint64_t health_dropped = 0;
+    /* The epoch (1alpha5 recordingId), drawn at creation and at every
+     * clear; empty when the system had no entropy source. */
+    std::string epoch;
 };
 
 namespace
 {
+
+/* 128 random bits as 32 lowercase hex, or empty without an entropy source. */
+std::string draw_epoch() noexcept
+{
+    try
+    {
+        std::random_device device;
+        std::string text(32, '0');
+        constexpr char hex[] = "0123456789abcdef";
+        for (std::size_t word = 0; word < 4; ++word)
+        {
+            auto bits = static_cast<std::uint32_t>(device());
+            for (std::size_t digit = 0; digit < 8; ++digit, bits >>= 4)
+                text[word * 8 + 7 - digit] = hex[bits & 15];
+        }
+        return text;
+    }
+    catch (...)
+    {
+        return {};
+    }
+}
 
 constexpr std::size_t maximum_capacity = 1'000'000;
 constexpr std::size_t maximum_metadata_length = 1'024;
@@ -414,6 +440,7 @@ struct RecorderSnapshot final
     std::uint64_t first_sample = 0;
     std::vector<HealthCell> health;
     std::uint64_t health_dropped = 0;
+    std::string epoch;
 };
 
 /* Drops transitions no export can write: those superseded before the first
@@ -480,6 +507,7 @@ RecorderSnapshot snapshot(const robotweax_srt_telemetry_recorder &recorder)
     result.first_sample = recorder.pushed - recorder.size;
     result.health.assign(recorder.health.begin(), recorder.health.end());
     result.health_dropped = recorder.health_dropped;
+    result.epoch = recorder.epoch;
     return result;
 }
 
@@ -497,6 +525,7 @@ robotweax_srt_telemetry_recorder_create(const std::size_t capacity,
     try
     {
         *recorder = new robotweax_srt_telemetry_recorder(capacity);
+        (*recorder)->epoch = draw_epoch();
     }
     catch (const std::bad_alloc &)
     {
@@ -714,6 +743,8 @@ extern "C" void robotweax_srt_telemetry_recorder_clear(robotweax_srt_telemetry_r
     {
         return;
     }
+    /* A new epoch: the push numbers start again (drawn outside the lock). */
+    auto epoch = draw_epoch();
     std::lock_guard lock(recorder->mutex);
     recorder->write_index = 0;
     recorder->size = 0;
@@ -721,6 +752,7 @@ extern "C" void robotweax_srt_telemetry_recorder_clear(robotweax_srt_telemetry_r
     recorder->pushed = 0;
     recorder->health.clear();
     recorder->health_dropped = 0;
+    recorder->epoch.swap(epoch);
 }
 
 extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_recorder_export_jsonl(
@@ -899,6 +931,9 @@ struct V3Header
     bool v4 = false;
     std::string observer_node;
     std::string observer_instance;
+    /* 1alpha5: the binding (empty: null) and the epoch fields. */
+    bool v5 = false;
+    std::string binding_ref;
 };
 
 /* An observer node or instance: 1..64 of [A-Za-z0-9_.-], not "null". */
@@ -966,12 +1001,19 @@ robotweax_srt_telemetry_error export_grouped(const robotweax_srt_telemetry_recor
 {
     static constexpr const char *group_types[] = {"null", "\"broadcast\"", "\"backup\"", "\"unknown\""};
     static constexpr const char *group_rows[] = {"null", "\"group\"", "\"member\""};
-    const std::string_view version = v3 == nullptr ? "1alpha2" : v3->v4 ? "1alpha4" : "1alpha3";
+    const std::string_view version = v3 == nullptr ? "1alpha2"
+                                     : v3->v5      ? "1alpha5"
+                                     : v3->v4      ? "1alpha4"
+                                                   : "1alpha3";
     const bool member_row = group_row_kind == ROBOTWEAX_SRT_TELEMETRY_RECORDING_ROW_MEMBER;
     const bool group_row = group_row_kind == ROBOTWEAX_SRT_TELEMETRY_RECORDING_ROW_GROUP;
     try
     {
         const auto snap = snapshot(recorder);
+        if (v3 != nullptr && v3->v5 && snap.epoch.empty())
+        {
+            return ROBOTWEAX_SRT_TELEMETRY_INVALID_STATE;
+        }
         const auto first = snap.first_sample;
         const auto end = first + snap.records.size();
         /* Health lines to write: the transition in force at the first kept
@@ -1037,6 +1079,12 @@ robotweax_srt_telemetry_error export_grouped(const robotweax_srt_telemetry_recor
             {
                 append_optional_string(extra, "observerNode", v3->observer_node);
                 append_optional_string(extra, "observerInstance", v3->observer_instance);
+            }
+            if (v3->v5)
+            {
+                extra += ",\"recordingId\":\"" + snap.epoch + "\",\"firstSampleOrdinal\":\"" +
+                         std::to_string(snap.first_sample) + "\"";
+                append_optional_string(extra, "bindingRef", v3->binding_ref);
             }
             /* The first kept sample's connection: its clocks minus its age
              * (a sample whose age exceeds its clocks says nothing). */
@@ -1148,9 +1196,10 @@ extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_recorder_export
 
 namespace
 {
-/* Validates and exports the 1alpha3 options (and the 1alpha4 observer when
- * v4 is set). Options is v3_options or v4_options: they share the layout up
- * to session_ref. */
+/* Validates and exports the 1alpha3 options (and the 1alpha4 observer for
+ * v4_options, and the 1alpha5 binding for v5_options). The option structs
+ * share their layout up to session_ref, and v4 and v5 up to
+ * observer_instance. */
 template <typename Options>
 robotweax_srt_telemetry_error export_v3_or_v4(const robotweax_srt_telemetry_recorder *recorder,
                                               const robotweax_srt_telemetry_jsonl_export_config_v1 *config,
@@ -1184,7 +1233,17 @@ robotweax_srt_telemetry_error export_v3_or_v4(const robotweax_srt_telemetry_reco
     }
     const char *node = nullptr;
     const char *instance = nullptr;
-    if constexpr (std::is_same_v<Options, robotweax_srt_telemetry_jsonl_export_v4_options>)
+    const char *binding = nullptr;
+    constexpr bool v5 = std::is_same_v<Options, robotweax_srt_telemetry_jsonl_export_v5_options>;
+    if constexpr (v5)
+    {
+        binding = options->binding_ref;
+        if (binding != nullptr && !valid_session_ref(binding))
+        {
+            return ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT;
+        }
+    }
+    if constexpr (std::is_same_v<Options, robotweax_srt_telemetry_jsonl_export_v4_options> || v5)
     {
         node = options->observer_node;
         instance = options->observer_instance;
@@ -1207,6 +1266,11 @@ robotweax_srt_telemetry_error export_v3_or_v4(const robotweax_srt_telemetry_reco
             v3.path_label += hex[options->path_label[i] & 15];
         }
         v3.v4 = v4;
+        v3.v5 = v5;
+        if (binding != nullptr)
+        {
+            v3.binding_ref = binding;
+        }
         if (node != nullptr)
         {
             v3.observer_node = node;
@@ -1238,6 +1302,14 @@ extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_recorder_export
 extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_recorder_export_jsonl_v4(
     const robotweax_srt_telemetry_recorder *recorder, const robotweax_srt_telemetry_jsonl_export_config_v1 *config,
     const robotweax_srt_telemetry_jsonl_export_v4_options *options, const robotweax_srt_telemetry_jsonl_sink sink,
+    void *user_data)
+{
+    return export_v3_or_v4(recorder, config, options, true, sink, user_data);
+}
+
+extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_recorder_export_jsonl_v5(
+    const robotweax_srt_telemetry_recorder *recorder, const robotweax_srt_telemetry_jsonl_export_config_v1 *config,
+    const robotweax_srt_telemetry_jsonl_export_v5_options *options, const robotweax_srt_telemetry_jsonl_sink sink,
     void *user_data)
 {
     return export_v3_or_v4(recorder, config, options, true, sink, user_data);

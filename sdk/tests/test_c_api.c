@@ -39,9 +39,13 @@ _Static_assert(offsetof(robotweax_srt_telemetry_jsonl_export_v3_options, session
 _Static_assert(offsetof(robotweax_srt_telemetry_jsonl_export_v4_options, session_ref) ==
                    offsetof(robotweax_srt_telemetry_jsonl_export_v3_options, session_ref),
                "JSONL v4 options extend v3");
+_Static_assert(offsetof(robotweax_srt_telemetry_jsonl_export_v5_options, observer_instance) ==
+                   offsetof(robotweax_srt_telemetry_jsonl_export_v4_options, observer_instance),
+               "JSONL v5 options extend v4");
 #if UINTPTR_MAX == UINT64_MAX
 _Static_assert(sizeof(robotweax_srt_telemetry_jsonl_export_v3_options) == 88, "JSONL v3 options ABI");
 _Static_assert(sizeof(robotweax_srt_telemetry_jsonl_export_v4_options) == 104, "JSONL v4 options ABI");
+_Static_assert(sizeof(robotweax_srt_telemetry_jsonl_export_v5_options) == 112, "JSONL v5 options ABI");
 #endif
 _Static_assert(offsetof(robotweax_srt_telemetry_rtt_metadata_v1, local_ackack_age_microseconds) ==
                    32,
