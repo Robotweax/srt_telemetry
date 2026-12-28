@@ -1,6 +1,7 @@
 // Source connection identity and the exported observer: validation at the
 // sampler setters, the getters, and the JSON snapshot's "observer",
-// "connection_seq", "connected_at_unix_ms" and "session_ref".
+// "connection_seq", "connected_at_unix_ms", "session_ref" and "binding_ref"
+// (identity v2).
 #include <robotweax/srt_telemetry_sampler.h>
 
 #include <cstdint>
@@ -69,6 +70,19 @@ robotweax_srt_telemetry_source_identity_v1 identity(const std::uint64_t seq, con
         std::strncpy(value.session_ref, session_ref, sizeof(value.session_ref) - 1);
     return value;
 }
+robotweax_srt_telemetry_source_identity_v2 identity2(const std::uint64_t seq, const char *session_ref,
+                                                     const char *binding_ref)
+{
+    robotweax_srt_telemetry_source_identity_v2 value{};
+    value.struct_size = sizeof(value);
+    value.abi_version = ROBOTWEAX_SRT_TELEMETRY_ABI_VERSION;
+    value.connection_seq = seq;
+    if (session_ref != nullptr)
+        std::strncpy(value.session_ref, session_ref, sizeof(value.session_ref) - 1);
+    if (binding_ref != nullptr)
+        std::strncpy(value.binding_ref, binding_ref, sizeof(value.binding_ref) - 1);
+    return value;
+}
 robotweax_srt_telemetry_observer_v1 observer(const char *node, const char *instance)
 {
     robotweax_srt_telemetry_observer_v1 value{};
@@ -94,7 +108,12 @@ void on_sample_reentry(void *user_data, const robotweax_srt_telemetry_source_inf
     reentry.called = true;
     auto value = identity(1, "x");
     auto node = observer("n", "i");
+    auto value2 = identity2(1, "x", "br_x");
     reentry.refused =
+        robotweax_srt_telemetry_sampler_set_source_identity_v2(reentry.sampler, source->source_id, &value2) ==
+            ROBOTWEAX_SRT_TELEMETRY_INVALID_STATE &&
+        robotweax_srt_telemetry_sampler_source_identity_v2(reentry.sampler, source->source_id, &value2) ==
+            ROBOTWEAX_SRT_TELEMETRY_INVALID_STATE &&
         robotweax_srt_telemetry_sampler_set_source_identity_v1(reentry.sampler, source->source_id, &value) ==
             ROBOTWEAX_SRT_TELEMETRY_INVALID_STATE &&
         robotweax_srt_telemetry_sampler_source_identity_v1(reentry.sampler, source->source_id, &value) ==
@@ -293,6 +312,115 @@ int main()
               has(render(sampler), ",\"observer\":null,") &&
               robotweax_srt_telemetry_sampler_observer_v1(sampler, &seen) == ROBOTWEAX_SRT_TELEMETRY_NOT_FOUND,
           "NULL stops exporting the observer");
+
+    /* Identity v2: binding_ref beside session_ref; v1 never touches it. */
+    {
+        check(has(source_of(render(sampler), connected), "\"session_ref\":null,\"binding_ref\":null"),
+              "no binding: null, right after session_ref");
+        auto v2 = identity2(11, "sha256:ab", "br_0123\"q\\");
+        check(robotweax_srt_telemetry_sampler_set_source_identity_v2(sampler, connected, &v2) ==
+                  ROBOTWEAX_SRT_TELEMETRY_OK,
+              "v2 identity set");
+        json = render(sampler);
+        check(has(source_of(json, connected),
+                  "\"connection_seq\":11,") &&
+                  has(source_of(json, connected), "\"session_ref\":\"sha256:ab\",\"binding_ref\":\"br_0123\\\"q\\\\\""),
+              "binding rendered and escaped");
+        auto back = identity2(0, nullptr, nullptr);
+        check(robotweax_srt_telemetry_sampler_source_identity_v2(sampler, connected, &back) ==
+                      ROBOTWEAX_SRT_TELEMETRY_OK &&
+                  back.connection_seq == 11 && std::string(back.session_ref) == "sha256:ab" &&
+                  std::string(back.binding_ref) == "br_0123\"q\\",
+              "v2 identity read back");
+        auto v1 = identity(12, "sha256:cd");
+        check(robotweax_srt_telemetry_sampler_set_source_identity_v1(sampler, connected, &v1) ==
+                      ROBOTWEAX_SRT_TELEMETRY_OK &&
+                  robotweax_srt_telemetry_sampler_source_identity_v2(sampler, connected, &back) ==
+                      ROBOTWEAX_SRT_TELEMETRY_OK &&
+                  back.connection_seq == 12 && std::string(back.session_ref) == "sha256:cd" &&
+                  std::string(back.binding_ref) == "br_0123\"q\\",
+              "a v1 set leaves binding_ref unchanged");
+        check(robotweax_srt_telemetry_sampler_set_source_identity_v1(sampler, connected, nullptr) ==
+                      ROBOTWEAX_SRT_TELEMETRY_OK &&
+                  robotweax_srt_telemetry_sampler_source_identity_v2(sampler, connected, &back) ==
+                      ROBOTWEAX_SRT_TELEMETRY_OK &&
+                  back.connection_seq == 0 && back.session_ref[0] == 0 &&
+                  std::string(back.binding_ref) == "br_0123\"q\\",
+              "a v1 clear leaves binding_ref unchanged");
+        auto v1_read = identity(0, nullptr);
+        check(robotweax_srt_telemetry_sampler_source_identity_v1(sampler, connected, &v1_read) ==
+                      ROBOTWEAX_SRT_TELEMETRY_OK &&
+                  v1_read.connection_seq == 0 && v1_read.session_ref[0] == 0,
+              "the v1 getter still works");
+
+        auto bad2 = identity2(13, "ok", "br_ok");
+        bad2.binding_ref[6] = 'x'; /* text after the terminator */
+        check(robotweax_srt_telemetry_sampler_set_source_identity_v2(sampler, connected, &bad2) ==
+                  ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT,
+              "binding bytes after the terminator refused");
+        bad2 = identity2(13, "ok", "br\nx");
+        check(robotweax_srt_telemetry_sampler_set_source_identity_v2(sampler, connected, &bad2) ==
+                  ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT,
+              "binding control character refused");
+        bad2 = identity2(13, "ok", nullptr);
+        std::memset(bad2.binding_ref, 'b', sizeof(bad2.binding_ref));
+        check(robotweax_srt_telemetry_sampler_set_source_identity_v2(sampler, connected, &bad2) ==
+                  ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT,
+              "unterminated binding refused");
+        bad2 = identity2(13, "ok", "br_ok");
+        bad2.session_ref[3] = 'x';
+        check(robotweax_srt_telemetry_sampler_set_source_identity_v2(sampler, connected, &bad2) ==
+                  ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT,
+              "v2 still checks session_ref");
+        bad2 = identity2(13, "ok", "br_ok");
+        bad2.padding[5] = 1;
+        check(robotweax_srt_telemetry_sampler_set_source_identity_v2(sampler, connected, &bad2) ==
+                  ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT,
+              "v2 padding refused");
+        bad2 = identity2(13, "ok", "br_ok");
+        bad2.reserved[0] = 1;
+        check(robotweax_srt_telemetry_sampler_set_source_identity_v2(sampler, connected, &bad2) ==
+                  ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT,
+              "v2 reserved refused");
+        bad2 = identity2(13, "ok", "br_ok");
+        bad2.struct_size = sizeof(robotweax_srt_telemetry_source_identity_v1);
+        check(robotweax_srt_telemetry_sampler_set_source_identity_v2(sampler, connected, &bad2) ==
+                  ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT,
+              "a v1-sized struct is refused by v2");
+        check(robotweax_srt_telemetry_sampler_source_identity_v2(sampler, connected, &back) ==
+                      ROBOTWEAX_SRT_TELEMETRY_OK &&
+                  std::string(back.binding_ref) == "br_0123\"q\\",
+              "refused v2 sets change nothing");
+        std::string longest_binding(ROBOTWEAX_SRT_TELEMETRY_SOURCE_BINDING_REF_CAPACITY, 'b');
+        v2 = identity2(14, nullptr, longest_binding.c_str());
+        check(robotweax_srt_telemetry_sampler_set_source_identity_v2(sampler, connected, &v2) ==
+                  ROBOTWEAX_SRT_TELEMETRY_OK,
+              "a 256-byte binding is accepted");
+        back.abi_version = 0;
+        check(robotweax_srt_telemetry_sampler_source_identity_v2(sampler, connected, &back) ==
+                  ROBOTWEAX_SRT_TELEMETRY_ABI_MISMATCH,
+              "v2 getter checks the caller's struct");
+        back = identity2(0, nullptr, nullptr);
+        back.struct_size = sizeof(robotweax_srt_telemetry_source_identity_v1);
+        check(robotweax_srt_telemetry_sampler_source_identity_v2(sampler, connected, &back) ==
+                  ROBOTWEAX_SRT_TELEMETRY_ABI_MISMATCH,
+              "v2 getter refuses a v1-sized struct");
+        check(robotweax_srt_telemetry_sampler_set_source_identity_v2(sampler, 99, &v2) ==
+                      ROBOTWEAX_SRT_TELEMETRY_NOT_FOUND &&
+                  robotweax_srt_telemetry_sampler_set_source_identity_v2(nullptr, connected, &v2) ==
+                      ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT &&
+                  robotweax_srt_telemetry_sampler_source_identity_v2(sampler, connected, nullptr) ==
+                      ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT,
+              "v2 unknown source and NULL");
+        back = identity2(0, nullptr, nullptr);
+        check(robotweax_srt_telemetry_sampler_set_source_identity_v2(sampler, connected, nullptr) ==
+                      ROBOTWEAX_SRT_TELEMETRY_OK &&
+                  robotweax_srt_telemetry_sampler_source_identity_v2(sampler, connected, &back) ==
+                      ROBOTWEAX_SRT_TELEMETRY_OK &&
+                  back.connection_seq == 0 && back.session_ref[0] == 0 && back.binding_ref[0] == 0 &&
+                  has(source_of(render(sampler), connected), "\"session_ref\":null,\"binding_ref\":null"),
+              "a v2 NULL clears all three");
+    }
 
     /* Removal forgets the identity. */
     value = identity(7, "gone");

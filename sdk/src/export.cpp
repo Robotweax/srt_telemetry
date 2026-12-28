@@ -822,6 +822,8 @@ std::string robotweax_srt_telemetry_internal::render_json(const ExportView &view
             out += "null";
         out += ",\"session_ref\":";
         nullable_string(out, s.session_ref);
+        out += ",\"binding_ref\":";
+        nullable_string(out, s.binding_ref);
         const auto &rtt = s.rtt_metadata;
         out += ",\"rtt_metadata\":{\"version\":1,\"availability\":";
         json_string(out, rtt.availability == 2   ? "available"

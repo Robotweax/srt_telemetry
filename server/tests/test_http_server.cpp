@@ -375,7 +375,7 @@ void test_endpoints()
     }
     r = get(port, "/api/v1/sources/1/history?since_ms=0");
     check(r.status == 200 && r.body.find("{\"source_id\":1,\"observer\":null,\"connection_seq\":null,"
-                                         "\"session_ref\":null,\"more\":") != std::string::npos,
+                                         "\"session_ref\":null,\"binding_ref\":null,\"more\":") != std::string::npos,
           "history without identity: null fields");
     {
         /* Identity and observer in the history (and the snapshot). */
@@ -395,14 +395,36 @@ void test_endpoints()
         r = get(port, "/api/v1/sources/1/history?since_ms=0");
         check(r.status == 200 &&
                   r.body.find("{\"source_id\":1,\"observer\":{\"node\":\"edge-1\",\"instance\":null},"
-                              "\"connection_seq\":2,\"session_ref\":\"sha256:\\\"x\\\"\",\"more\":") !=
+                              "\"connection_seq\":2,\"session_ref\":\"sha256:\\\"x\\\"\",\"binding_ref\":null,\"more\":") !=
                       std::string::npos,
               "history carries identity and observer: " + r.body.substr(0, 160));
         r = get(port, "/api/v1/snapshot");
         check(r.status == 200 && r.body.find("\"observer\":{\"node\":\"edge-1\",\"instance\":null}") != std::string::npos &&
                   r.body.find("\"connection_seq\":2,") != std::string::npos,
               "snapshot carries identity and observer");
-        static_cast<void>(robotweax_srt_telemetry_sampler_set_source_identity_v1(s.sampler, s.id, nullptr));
+        /* Identity v2: the route receiver binding, as of the read. */
+        robotweax_srt_telemetry_source_identity_v2 bound{};
+        bound.struct_size = sizeof(bound);
+        bound.abi_version = ROBOTWEAX_SRT_TELEMETRY_ABI_VERSION;
+        bound.connection_seq = 3;
+        std::strcpy(bound.session_ref, "sha256:x");
+        std::strcpy(bound.binding_ref, "br_\"b\"");
+        check(robotweax_srt_telemetry_sampler_set_source_identity_v2(s.sampler, s.id, &bound) ==
+                  ROBOTWEAX_SRT_TELEMETRY_OK,
+              "binding set");
+        r = get(port, "/api/v1/sources/1/history?since_ms=0");
+        check(r.status == 200 &&
+                  r.body.find("\"connection_seq\":3,\"session_ref\":\"sha256:x\",\"binding_ref\":\"br_\\\"b\\\"\","
+                              "\"more\":") != std::string::npos,
+              "history carries the binding: " + r.body.substr(0, 160));
+        r = get(port, "/api/v1/snapshot");
+        check(r.status == 200 &&
+                  r.body.find("\"session_ref\":\"sha256:x\",\"binding_ref\":\"br_\\\"b\\\"\"") != std::string::npos,
+              "snapshot carries the binding");
+        r = get(port, "/metrics");
+        check(r.status == 200 && r.body.find("br_") == std::string::npos && r.body.find("binding") == std::string::npos,
+              "the binding is not a Prometheus label");
+        static_cast<void>(robotweax_srt_telemetry_sampler_set_source_identity_v2(s.sampler, s.id, nullptr));
         static_cast<void>(robotweax_srt_telemetry_sampler_set_observer_v1(s.sampler, nullptr));
     }
     r = get(port, "/api/v1/sources/99/history?since_ms=0");

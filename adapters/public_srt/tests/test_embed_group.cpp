@@ -1048,6 +1048,27 @@ void recording_1alpha3_scenario()
         },
         15000);
     check(settled, "1alpha3: four member rows connected");
+    /* The route receiver binding on the sender's group handle: the group
+     * row and both member rows carry it, the receiver's rows do not. */
+    check(robotweax_srt_telemetry_embed_set_binding_ref(embed, caller, "br_grp") == ROBOTWEAX_SRT_TELEMETRY_OK,
+          "binding on the sender group");
+    check(wait_for(
+              [&]
+              {
+                  const auto all = sources(embed);
+                  return count_with(all, {"\"stream\":\"cam-v3\"", "\"role\":\"sender\"",
+                                          "\"binding_ref\":\"br_grp\""}) == 3 &&
+                         count_with(all, {"\"stream\":\"cam-v3\"", "\"role\":\"receiver\"",
+                                          "\"binding_ref\":null"}) == 3;
+              },
+              5000),
+          "members follow their group's binding; the other end has none");
+    {
+        std::uint64_t seq = 0;
+        check(robotweax_srt_telemetry_embed_connection_seq(embed, caller, &seq) == ROBOTWEAX_SRT_TELEMETRY_OK &&
+                  seq == 1,
+              "connection_seq of a group handle: 1");
+    }
     sleep_ms(1000);
     check(robotweax_srt_telemetry_embed_write_recording(embed, caller) == ROBOTWEAX_SRT_TELEMETRY_OK &&
               robotweax_srt_telemetry_embed_write_recording(embed, accepted) == ROBOTWEAX_SRT_TELEMETRY_OK,
@@ -1063,8 +1084,8 @@ void recording_1alpha3_scenario()
         std::getline(in, header);
         rows[header_field(header, "role") + "/" + header_field(header, "groupRow")].push_back(header);
         check(header_field(header, "schemaVersion") == "1alpha3" && header_field(header, "sessionRef") == "pair-1" &&
-                  header_field(header, "connectedAtUnixNano") != "null",
-              "1alpha3 group header: " + header);
+                  header_field(header, "connectedAtUnixNano") != "null" && !has(header, "br_grp"),
+              "1alpha3 group header (no binding in recordings): " + header);
         bool aged = false;
         for (std::string line; std::getline(in, line);)
             aged = aged || (has(line, "robotweax-srt-telemetry-sample") && !has(line, "\"connectionAgeNano\":null"));

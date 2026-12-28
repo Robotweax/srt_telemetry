@@ -444,6 +444,23 @@ socket, and a group handle whose members reconnect. Only a new handle starts
 without a session reference; a group handle that reconnects keeps the one the
 host set. The embed owns these fields and the exported observer, so do not
 set them on `embed_sampler` directly.
+
+`binding_ref` is the value of `embed_set_binding_ref`: the reference with
+which the control plane binds a connection to a route receiver (CP-C1 r14
+erratum E-5). It follows the same rules as `session_ref` (members follow
+their group's, a new handle starts without one, `null` until set), so a relay
+sets it again at every admission, taking it only from the verified ticket or
+grant, never from what the peer sends. It is an identifier, not a credential:
+every telemetry reader sees it. It appears in the JSON snapshot and the HTTP
+history (as of the read) only, never in recordings, Prometheus or OTLP, so a
+past window cannot be attributed to a binding from telemetry history.
+`embed_connection_seq` reads the `connection_seq` of an attached socket or
+group, so a host can name a connection in its own logs, for example a relay
+logging the old and new sequence when a newer admission supersedes an older
+one (erratum E-5 BR-14). It counts on the first poll that sees the
+connection: attach itself for an accepted socket, which is connected
+already. The snapshot shows the same value once the sampler has the new
+identity. Read the old socket's value before detaching it.
 `connected_at_unix_ms` comes from the provider's connection age while the
 source is connected. All of this works with every recording schema.
 
