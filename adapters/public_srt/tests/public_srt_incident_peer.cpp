@@ -183,14 +183,17 @@ bool configure_io_timeouts(const SRTSOCKET socket, const int timeout_millisecond
                   "send timeout");
 }
 
-bool configure_live_message_profile(const SRTSOCKET socket, const Options &options)
+bool configure_live_message_profile(const SRTSOCKET socket, const Options &options, const bool group = false)
 {
     const SRT_TRANSTYPE transport = SRTT_LIVE;
     const bool message_api = true;
-    if (!srt_ok(srt_setsockflag(socket, SRTO_TRANSTYPE, &transport, sizeof(transport)),
-                "live transport profile") ||
-        !srt_ok(srt_setsockflag(socket, SRTO_MESSAGEAPI, &message_api, sizeof(message_api)),
-                "message API profile"))
+    /* A group is live with the message API by definition, and Haivision SRT
+     * refuses SRTO_TRANSTYPE on a group handle even when it asks for live. */
+    if (!group &&
+        (!srt_ok(srt_setsockflag(socket, SRTO_TRANSTYPE, &transport, sizeof(transport)),
+                 "live transport profile") ||
+         !srt_ok(srt_setsockflag(socket, SRTO_MESSAGEAPI, &message_api, sizeof(message_api)),
+                 "message API profile")))
         return false;
     if (options.too_late_packet_drop.has_value())
     {
@@ -209,10 +212,10 @@ bool configure_live_message_profile(const SRTSOCKET socket, const Options &optio
     return true;
 }
 
-bool configure_caller(const SRTSOCKET socket, const Options &options)
+bool configure_caller(const SRTSOCKET socket, const Options &options, const bool group = false)
 {
     const int timeout_milliseconds = 15'000;
-    return configure_live_message_profile(socket, options) &&
+    return configure_live_message_profile(socket, options, group) &&
            srt_ok(srt_setsockflag(socket, SRTO_CONNTIMEO, &timeout_milliseconds,
                                   sizeof(timeout_milliseconds)),
                   "connect timeout") &&
@@ -1556,7 +1559,7 @@ int run_group_caller(const Options &options)
         return EXIT_FAILURE;
     }
     // Group options are the defaults of every member.
-    if (!configure_caller(handle.get(), options))
+    if (!configure_caller(handle.get(), options, true))
     {
         std::cerr << "FAIL: group caller startup\n";
         return EXIT_FAILURE;
