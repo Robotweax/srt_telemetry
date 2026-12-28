@@ -444,6 +444,22 @@ extern "C"
     robotweax_srt_telemetry_embed_set_binding_ref(robotweax_srt_telemetry_embed *embed, int32_t socket,
                                                  const char *binding_ref);
 
+    /* The connection_seq of an attached socket or group: how many times its
+     * source has connected (a source continued over a new handle keeps
+     * counting). It counts on the first poll that sees the connection, which
+     * is attach itself for a socket already connected then (an accepted
+     * socket), else a later tick; 0 before that. The snapshot and history
+     * show the same value once the sampler has the new identity, which can
+     * be a little later. For a host's own logs, such as a relay naming the
+     * connection it replaced: read the old socket's value before detaching
+     * it, since a detached socket is NOT_FOUND.
+     * NOT_FOUND for a socket that is not attached (group members are not
+     * attached on their own), INVALID_STATE once stop has begun,
+     * INVALID_ARGUMENT for a NULL embed or output. Thread-safe. */
+    ROBOTWEAX_SRT_TELEMETRY_EMBED_API robotweax_srt_telemetry_error
+    robotweax_srt_telemetry_embed_connection_seq(robotweax_srt_telemetry_embed *embed, int32_t socket,
+                                                uint64_t *connection_seq);
+
     /* Notes the group ID a caller proposed, read in the host's
      * srt_listen_callback with SRTO_ROBOTWEAX_PEERGROUP (Robotweax SRT; SRT
      * offers it only there). The accepted group member with this socket ID,

@@ -1063,6 +1063,12 @@ void recording_1alpha3_scenario()
               },
               5000),
           "members follow their group's binding; the other end has none");
+    {
+        std::uint64_t seq = 0;
+        check(robotweax_srt_telemetry_embed_connection_seq(embed, caller, &seq) == ROBOTWEAX_SRT_TELEMETRY_OK &&
+                  seq == 1,
+              "connection_seq of a group handle: 1");
+    }
     sleep_ms(1000);
     check(robotweax_srt_telemetry_embed_write_recording(embed, caller) == ROBOTWEAX_SRT_TELEMETRY_OK &&
               robotweax_srt_telemetry_embed_write_recording(embed, accepted) == ROBOTWEAX_SRT_TELEMETRY_OK,

@@ -33,6 +33,7 @@ int main(void)
 {
     robotweax_srt_telemetry_embed_config_v1 config;
     robotweax_srt_telemetry_embed *embed = NULL;
+    uint64_t connection_seq = 0;
     robotweax_srt_telemetry_embed_config_default(&config);
     config.bistats = no_stats;
     config.getsockstate = no_state;
@@ -52,6 +53,7 @@ int main(void)
         robotweax_srt_telemetry_embed_note_peer_group_v1(embed, -1, 5) != ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT ||
         robotweax_srt_telemetry_embed_set_session_ref(embed, 7, "consumer") != ROBOTWEAX_SRT_TELEMETRY_NOT_FOUND ||
         robotweax_srt_telemetry_embed_set_binding_ref(embed, 7, "br_consumer") != ROBOTWEAX_SRT_TELEMETRY_NOT_FOUND ||
+        robotweax_srt_telemetry_embed_connection_seq(embed, 7, &connection_seq) != ROBOTWEAX_SRT_TELEMETRY_NOT_FOUND ||
         robotweax_srt_telemetry_embed_set_observer_v1(embed, "node-1", NULL) != ROBOTWEAX_SRT_TELEMETRY_OK ||
         robotweax_srt_telemetry_embed_set_recording_callback(embed, NULL, NULL) !=
             ROBOTWEAX_SRT_TELEMETRY_OK ||

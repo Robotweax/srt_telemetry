@@ -1480,9 +1480,28 @@ void test_http_identity()
               robotweax_srt_telemetry_embed_attach(embed, first.sender, ROBOTWEAX_SRT_TELEMETRY_ENDPOINT_ROLE_SENDER,
                                                    nullptr, 0) == ROBOTWEAX_SRT_TELEMETRY_OK,
           "identity: first connection attached");
+    {
+        std::uint64_t seq = 0;
+        check(robotweax_srt_telemetry_embed_connection_seq(embed, first.sender, &seq) == ROBOTWEAX_SRT_TELEMETRY_OK &&
+                  seq == 1,
+              "connection_seq getter: 1 already right after attaching a connected socket");
+    }
     first.start();
     check(wait_until([&] { return snapshot_json(embed).find("\"connection_seq\":1,") != std::string::npos; }, 5'000),
           "first connection: sequence 1");
+    {
+        std::uint64_t seq = 0;
+        check(robotweax_srt_telemetry_embed_connection_seq(embed, first.sender, &seq) == ROBOTWEAX_SRT_TELEMETRY_OK &&
+                  seq == 1,
+              "connection_seq getter: 1");
+        check(robotweax_srt_telemetry_embed_connection_seq(embed, first.receiver, &seq) ==
+                      ROBOTWEAX_SRT_TELEMETRY_NOT_FOUND &&
+                  robotweax_srt_telemetry_embed_connection_seq(embed, first.sender, nullptr) ==
+                      ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT &&
+                  robotweax_srt_telemetry_embed_connection_seq(nullptr, first.sender, &seq) ==
+                      ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT,
+              "connection_seq getter refusals");
+    }
     auto json = snapshot_json(embed);
     check(json.find(",\"observer\":null,") != std::string::npos, "observer not exported by default");
     check(json.find("\"session_ref\":null") != std::string::npos, "no session reference yet");
@@ -1548,6 +1567,12 @@ void test_http_identity()
     /* The source continues over a new connection: sequence 2, and the new
      * connection starts without a session reference. */
     check(robotweax_srt_telemetry_embed_detach(embed, first.sender) == ROBOTWEAX_SRT_TELEMETRY_OK, "identity detach");
+    {
+        std::uint64_t seq = 0;
+        check(robotweax_srt_telemetry_embed_connection_seq(embed, first.sender, &seq) ==
+                  ROBOTWEAX_SRT_TELEMETRY_NOT_FOUND,
+              "connection_seq getter: a detached socket is not found");
+    }
     first.stop();
     check(wait_until([&] { return snapshot_json(embed).find("\"connected_at_unix_ms\":null") != std::string::npos; },
                      5'000) &&
@@ -1561,6 +1586,12 @@ void test_http_identity()
     second.start();
     check(wait_until([&] { return snapshot_json(embed).find("\"connection_seq\":2,") != std::string::npos; }, 5'000),
           "second connection: sequence 2");
+    {
+        std::uint64_t seq = 0;
+        check(robotweax_srt_telemetry_embed_connection_seq(embed, second.sender, &seq) == ROBOTWEAX_SRT_TELEMETRY_OK &&
+                  seq == 2,
+              "connection_seq getter follows the continued source: 2");
+    }
     json = snapshot_json(embed);
     check(json.find("\"session_ref\":null") != std::string::npos && json.find("\"id\":2,") == std::string::npos,
           "same source, no session reference on the new connection");

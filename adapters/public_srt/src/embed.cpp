@@ -3289,6 +3289,21 @@ extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_embed_set_bindi
     return set_reference(embed, socket, binding_ref, &Endpoint::binding_ref);
 }
 
+extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_embed_connection_seq(
+    robotweax_srt_telemetry_embed *embed, const std::int32_t socket, std::uint64_t *connection_seq)
+{
+    if (embed == nullptr || connection_seq == nullptr)
+        return ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT;
+    std::lock_guard lock(embed->mutex);
+    if (embed->stopping)
+        return ROBOTWEAX_SRT_TELEMETRY_INVALID_STATE;
+    const auto found = embed->active.find(socket);
+    if (found == embed->active.end())
+        return ROBOTWEAX_SRT_TELEMETRY_NOT_FOUND;
+    *connection_seq = found->second->connection_seq;
+    return ROBOTWEAX_SRT_TELEMETRY_OK;
+}
+
 extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_embed_set_recording_callback(
     robotweax_srt_telemetry_embed *embed, robotweax_srt_telemetry_embed_recording_callback callback,
     void *user_data)
