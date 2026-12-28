@@ -1353,6 +1353,91 @@ void test_recording_1alpha5_binding()
     std::filesystem::remove_all(directory);
 }
 
+/* srt_telemetry#60 E-1: the observer reaches the file through the detach
+ * write and through the removal after the linger (the final event); an
+ * observer change after a recording started never alters it. */
+void test_recording_1alpha4_detach_linger()
+{
+    const auto directory = std::filesystem::temp_directory_path() /
+                           ("srt-telemetry-embed-1alpha4-linger-" + std::to_string(::getpid()));
+    std::filesystem::remove_all(directory);
+    std::filesystem::create_directories(directory);
+    auto config = base_config();
+    const auto spec = "off,name=cam-9,jsonl=" + directory.string() + ",linger_s=1,jsonl_schema=1alpha4";
+    check(robotweax_srt_telemetry_embed_config_parse(&config, spec.c_str()) == ROBOTWEAX_SRT_TELEMETRY_OK,
+          "1alpha4 linger spec");
+    robotweax_srt_telemetry_embed *embed = nullptr;
+    check(robotweax_srt_telemetry_embed_start(&config, &embed) == ROBOTWEAX_SRT_TELEMETRY_OK, "1alpha4 linger start");
+    if (embed == nullptr)
+        return;
+    RecordingEvents events;
+    check(robotweax_srt_telemetry_embed_set_recording_callback(embed, RecordingEvents::callback, &events) ==
+              ROBOTWEAX_SRT_TELEMETRY_OK,
+          "1alpha4 linger callback");
+
+    /* Detach: the write at detach carries the observer that was set. */
+    check(robotweax_srt_telemetry_embed_set_observer_v1(embed, "edge-fra-2", "inst-1") == ROBOTWEAX_SRT_TELEMETRY_OK,
+          "observer for the detach case");
+    Stream first;
+    check(first.open(nullptr) &&
+              robotweax_srt_telemetry_embed_attach(embed, first.sender, ROBOTWEAX_SRT_TELEMETRY_ENDPOINT_ROLE_SENDER,
+                                                   nullptr, 0) == ROBOTWEAX_SRT_TELEMETRY_OK,
+          "detach case attached");
+    first.start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    check(robotweax_srt_telemetry_embed_detach(embed, first.sender) == ROBOTWEAX_SRT_TELEMETRY_OK &&
+              wait_until([&] { return events.size() >= 1; }, 5'000),
+          "detach write reported");
+    first.stop();
+    const auto detached = events.size() >= 1 ? events.path(0) : std::string();
+    auto header = detached.empty() ? std::string() : read_lines(detached).at(0);
+    check(json_field(header, "schemaVersion") == "1alpha4" && json_field(header, "observerNode") == "edge-fra-2" &&
+              json_field(header, "observerInstance") == "inst-1",
+          "the detach write carries the observer: " + header);
+
+    /* Linger: a detached source is removed after the linger, the recording's
+     * final event; the observer changed meanwhile does not reach the
+     * recording that was already running. */
+    check(robotweax_srt_telemetry_embed_set_observer_v1(embed, "edge-fra-3", "inst-2") == ROBOTWEAX_SRT_TELEMETRY_OK,
+          "observer for the linger case");
+    Stream second;
+    check(second.open(nullptr) &&
+              robotweax_srt_telemetry_embed_attach(embed, second.receiver,
+                                                   ROBOTWEAX_SRT_TELEMETRY_ENDPOINT_ROLE_RECEIVER, nullptr,
+                                                   0) == ROBOTWEAX_SRT_TELEMETRY_OK,
+          "linger case attached");
+    second.start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    check(robotweax_srt_telemetry_embed_set_observer_v1(embed, nullptr, "inst-3") == ROBOTWEAX_SRT_TELEMETRY_OK,
+          "observer changed while the recording runs");
+    check(robotweax_srt_telemetry_embed_detach(embed, second.receiver) == ROBOTWEAX_SRT_TELEMETRY_OK,
+          "linger case detached");
+    /* The final event of each recording: the first one's comes at the end
+     * of its own linger, which can fall after this point too. */
+    const auto final_path = [&](const bool of_first)
+    {
+        for (std::size_t i = 0; i < events.size(); ++i)
+            if ((events.at(i).flags & ROBOTWEAX_SRT_TELEMETRY_EMBED_RECORDING_FINAL) != 0 &&
+                (events.path(i) == detached) == of_first)
+                return events.path(i);
+        return std::string();
+    };
+    check(wait_until([&] { return !final_path(true).empty() && !final_path(false).empty(); }, 8'000),
+          "the removal after the linger writes each recording as final");
+    header = final_path(true).empty() ? std::string() : read_lines(final_path(true)).at(0);
+    check(json_field(header, "role") == "sender" && json_field(header, "observerNode") == "edge-fra-2" &&
+              json_field(header, "observerInstance") == "inst-1",
+          "the first recording's removal keeps its observer: " + header);
+    const auto lingered = final_path(false);
+    header = lingered.empty() ? std::string() : read_lines(lingered).at(0);
+    check(json_field(header, "role") == "receiver" && json_field(header, "observerNode") == "edge-fra-3" &&
+              json_field(header, "observerInstance") == "inst-2",
+          "the final write after the linger keeps the observer the recording started with: " + header);
+    robotweax_srt_telemetry_embed_stop(embed);
+    second.stop();
+    std::filesystem::remove_all(directory);
+}
+
 /* The recording callback may call into the embed, also while stop runs;
  * clearing the callback waits for a running call. */
 struct ReentrantCallback
@@ -1943,6 +2028,7 @@ int main()
     test_recording_1alpha3_continuation();
     test_recording_1alpha4_observer();
     test_recording_1alpha5_binding();
+    test_recording_1alpha4_detach_linger();
     test_recording_callback_reentry();
     test_thread_names();
 #if defined(ROBOTWEAX_SRT_PEER_IDENTITY_VERSION) && defined(ROBOTWEAX_SRT_PEER_HANDSHAKE_VERSION)
