@@ -31,7 +31,8 @@ one per closed window of the shortest configured window (1 s by default).
 `n = 86,400` holds 24 h at about 9.7 MB of records plus 1.66 MiB for
 the backlog index per source. Use `sampler_enable_history_ex(sampler, n, 0)`
 for compact history alone. Both calls clear the old history and apply to
-current and future sources.
+current and future sources. The embedding (`history_s=N`) keeps compact
+history only, because it offers no backlog-peak query.
 `sampler_history_read(sampler, id, since, ...)` returns records in the order
 their windows closed, which is time order unless the wall clock stepped back.
 It cannot be called from the sampler's own callbacks (`INVALID_STATE`).
