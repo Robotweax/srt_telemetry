@@ -119,8 +119,8 @@ struct Source
     std::vector<robotweax_srt_telemetry_compact_record_v1> history;
     std::size_t history_head = 0;
     std::size_t history_size = 0;
-    /* Verified O(log W) (T, P, S, M) tracker of send-buffer climb (ms) across
-     * retained compact history records (null when history is off). */
+    /* Optional O(log W) (T, P, S, M) tracker of send-buffer climb (ms) across
+     * retained compact history records (null when indexing is off). */
     std::unique_ptr<robotweax_srt_telemetry_queue_window, QueueWindowDeleter> history_backlog;
     bool history_has_prev_send_buffer = false;
     std::int64_t history_prev_send_buffer_ms = 0;
@@ -143,17 +143,28 @@ struct Source
         }
         if (history_backlog != nullptr)
         {
-            std::int64_t delta_ms = 0;
+            // Every continuous run telescopes between values in [0, max_ms].
+            // A drain of max_ms therefore resets climb at a gap while preserving
+            // the peak. Even at capacity 2^24 this fits the TPSM delta bound.
+            constexpr std::int64_t max_ms = 86'400'000;
+            constexpr auto breaks = ROBOTWEAX_SRT_TELEMETRY_WINDOW_SAMPLING_GAP |
+                                    ROBOTWEAX_SRT_TELEMETRY_WINDOW_COUNTER_RESET;
+            std::int64_t delta_ms = -max_ms;
             if ((record.available & ROBOTWEAX_SRT_TELEMETRY_COMPACT_SEND_BUFFER) != 0 &&
                 std::isfinite(record.send_buffer_max_seconds) &&
-                record.send_buffer_max_seconds >= 0.0f)
+                record.send_buffer_max_seconds >= 0.0f && record.send_buffer_max_seconds <= 86400.0f)
             {
-                const auto clamped_s =
-                    std::min<double>(static_cast<double>(record.send_buffer_max_seconds), 86400.0);
-                const auto cur_ms = static_cast<std::int64_t>(std::llround(clamped_s * 1000.0));
-                delta_ms = history_has_prev_send_buffer ? (cur_ms - history_prev_send_buffer_ms) : cur_ms;
+                const auto cur_ms = std::llround(record.send_buffer_max_seconds * 1000.0);
+                if ((record.quality_flags & breaks) == 0)
+                {
+                    delta_ms = history_has_prev_send_buffer ? cur_ms - history_prev_send_buffer_ms : 0;
+                }
                 history_prev_send_buffer_ms = cur_ms;
                 history_has_prev_send_buffer = true;
+            }
+            else
+            {
+                history_has_prev_send_buffer = false;
             }
             (void)robotweax_srt_telemetry_queue_window_push(history_backlog.get(), delta_ms, nullptr);
         }
@@ -281,6 +292,7 @@ struct robotweax_srt_telemetry_sampler
     /* Shortest window: source of history records and window events. */
     std::uint64_t history_window_nano = 0;
     std::size_t history_capacity = 0;
+    bool history_index_enabled = false;
     /* Swapped under `mutex`; used under journal_mutex. */
     std::mutex journal_mutex;
     std::uint64_t journal_next_sequence = 1; /* kept while the journal is off */
@@ -1043,7 +1055,7 @@ robotweax_srt_telemetry_sampler_add_source(robotweax_srt_telemetry_sampler *samp
     try
     {
         created->history.resize(sampler->history_capacity);
-        if (sampler->history_capacity > 0)
+        if (sampler->history_index_enabled)
         {
             robotweax_srt_telemetry_queue_window *qw = nullptr;
             const auto qw_err = robotweax_srt_telemetry_queue_window_create(
@@ -1231,6 +1243,19 @@ extern "C" robotweax_srt_telemetry_error
 robotweax_srt_telemetry_sampler_enable_history(robotweax_srt_telemetry_sampler *sampler,
                                                const std::size_t records_per_source)
 {
+    return robotweax_srt_telemetry_sampler_enable_history_ex(sampler, records_per_source, 1);
+}
+
+extern "C" robotweax_srt_telemetry_error
+robotweax_srt_telemetry_sampler_enable_history_ex(robotweax_srt_telemetry_sampler *sampler,
+                                                 const std::size_t records_per_source,
+                                                 const int index_backlog)
+{
+    if (index_backlog != 0 && index_backlog != 1)
+    {
+        return ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT;
+    }
+    const bool indexed = records_per_source > 0 && index_backlog != 0;
     if (sampler == nullptr || records_per_source > (std::size_t{1} << 24))
     {
         return ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT;
@@ -1247,7 +1272,7 @@ robotweax_srt_telemetry_sampler_enable_history(robotweax_srt_telemetry_sampler *
             auto &source = *entry.second;
             std::vector<robotweax_srt_telemetry_compact_record_v1> ring(records_per_source);
             std::unique_ptr<robotweax_srt_telemetry_queue_window, QueueWindowDeleter> backlog;
-            if (records_per_source > 0)
+            if (indexed)
             {
                 robotweax_srt_telemetry_queue_window *qw = nullptr;
                 const auto qw_err = robotweax_srt_telemetry_queue_window_create(
@@ -1278,9 +1303,11 @@ robotweax_srt_telemetry_sampler_enable_history(robotweax_srt_telemetry_sampler *
             entry.second->history_prev_send_buffer_ms = 0;
         }
         sampler->history_capacity = 0;
+        sampler->history_index_enabled = false;
         return ROBOTWEAX_SRT_TELEMETRY_ALLOCATION_FAILURE;
     }
     sampler->history_capacity = records_per_source;
+    sampler->history_index_enabled = indexed;
     return ROBOTWEAX_SRT_TELEMETRY_OK;
 }
 
@@ -1346,8 +1373,22 @@ extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_sampler_history
     {
         return ROBOTWEAX_SRT_TELEMETRY_NOT_FOUND;
     }
-    return robotweax_srt_telemetry_queue_window_query_recent(source.history_backlog.get(),
-                                                             last_k_records, state);
+    const auto n = source.history_size;
+    const auto k = last_k_records == 0 ? n : last_k_records;
+    if (k > n)
+    {
+        return ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT;
+    }
+    // Slot i holds the transition into record i. Never include a predecessor
+    // outside the horizon, even when the oldest physical slot has wrapped.
+    const auto start = k == 0 ? n : n - k + 1;
+    const auto rc = robotweax_srt_telemetry_queue_window_query_range(
+        source.history_backlog.get(), start, n, state);
+    if (rc == ROBOTWEAX_SRT_TELEMETRY_OK)
+    {
+        state->sample_count = k;
+    }
+    return rc;
 }
 
 extern "C" robotweax_srt_telemetry_error

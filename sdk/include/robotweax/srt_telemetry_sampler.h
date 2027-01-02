@@ -267,12 +267,19 @@ extern "C"
 
     /* Keeps a ring of compact records per source, one per closed window of
      * the shortest configured window (1 s by default). 86,400 records hold
-     * 24 h at 1 s, about 9.7 MB per source. Applies to current and future
+     * 24 h at 1 s, about 9.7 MB plus 1.66 MiB for the index. Applies to current and future
      * sources; calling it again resizes and clears every history. 0 turns
      * history off. A source's history is discarded when it is removed. */
     ROBOTWEAX_SRT_TELEMETRY_API robotweax_srt_telemetry_error
     robotweax_srt_telemetry_sampler_enable_history(robotweax_srt_telemetry_sampler *sampler,
                                                    size_t records_per_source);
+
+    /* Same reset and capacity semantics as enable_history. Pass 0 for
+     * compact records only, 1 for the backlog index (enable_history default).
+     * Applies to existing and future sources. */
+    ROBOTWEAX_SRT_TELEMETRY_API robotweax_srt_telemetry_error
+    robotweax_srt_telemetry_sampler_enable_history_ex(robotweax_srt_telemetry_sampler *sampler,
+                                                      size_t records_per_source, int index_backlog);
 
     /* Copies up to capacity records of one source whose window starts at or
      * after since_start_unix_nano, in the order the windows closed (time
@@ -285,10 +292,14 @@ extern "C"
                                                  robotweax_srt_telemetry_compact_record_v1 *records,
                                                  size_t capacity, size_t *count);
 
-    /* Queries the verified O(log W) (T, P, S, M) reflected send-buffer backlog
+    /* Queries the O(log W) (T, P, S, M) reflected send-buffer backlog
      * climb (milliseconds) across the most recent last_k_records closed history
-     * windows of one source (pass 0 for all retained history). Returns
-     * NOT_FOUND when the source is unknown or history is disabled, and
+     * windows of one source (pass 0 for all retained history). The first record
+     * is the baseline. Values are rounded to milliseconds. Missing or invalid
+     * values (outside 0..86400 seconds) end a run. Sampling gaps and counter
+     * resets start new runs. Peak spans runs, queue describes the final run.
+     * sample_count includes all requested records, including missing ones. Returns
+     * NOT_FOUND when the source is unknown or indexing is disabled, and
      * INVALID_STATE from the sampler's own callbacks. */
     ROBOTWEAX_SRT_TELEMETRY_API robotweax_srt_telemetry_error
     robotweax_srt_telemetry_sampler_history_backlog_peak(

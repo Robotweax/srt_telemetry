@@ -28,14 +28,39 @@ HTTP history renders them as `group: {usable_paths, expected_paths}` or
 
 `sampler_enable_history(sampler, n)` keeps a ring of `n` records per source,
 one per closed window of the shortest configured window (1 s by default).
-`n = 86,400` holds 24 h at about 9.7 MB per source, so any product embedding
-the SDK can offer a 24 h statistics download without a backend.
+`n = 86,400` holds 24 h at about 9.7 MB of records plus 1.66 MiB for
+the backlog index per source. Use `sampler_enable_history_ex(sampler, n, 0)`
+for compact history alone. Both calls clear the old history and apply to
+current and future sources.
 `sampler_history_read(sampler, id, since, ...)` returns records in the order
 their windows closed, which is time order unless the wall clock stepped back.
 It cannot be called from the sampler's own callbacks (`INVALID_STATE`).
 A source's history is discarded when it is removed. A host that re-adds a
 socket after every reconnect should read the history out first if it wants
 to keep it.
+
+## How much did the sender buffer climb?
+
+`sampler_history_backlog_peak(sampler, id, k, &state)` uses the last k closed
+records (zero selects all retained records). Both providers use the same
+availability bit and compact send-buffer maximum, rounded from seconds to
+milliseconds. The first record establishes the baseline. The index reads
+only the following k − 1 transitions, including after rollover. For example,
+50, 320, 320 ms gives a peak climb of 270 ms across three records and zero
+across the last two. The result measures change in window maxima, so it
+cannot reconstruct absolute backlog or movement within an individual window.
+
+A missing, nonfinite or out-of-range value (outside 0–86,400 seconds)
+ends a run. A sampling gap or counter reset makes the current valid value
+a new baseline. Peak is the largest climb within any continuous run. Queue
+is the climb from the minimum in the last run, zero if the last record lacks
+a valid value. Sample count includes missing records. For coverage checks
+read the compact availability and quality flags. Indexing off returns
+`NOT_FOUND`. Removing a source or resizing history clears the index.
+
+This derived SDK query adds no fields to compact records or serialized reports.
+The implementation is tested against the TPSM 1.1.0 mathematical model.
+Its Lean proofs do not cover the sampler or C++ memory management.
 
 ## Event journal
 

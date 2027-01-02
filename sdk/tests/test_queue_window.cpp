@@ -159,6 +159,8 @@ void test_differential_ring_and_ranges()
 struct MockBufferSource
 {
     double send_buffer_seconds = 0.0;
+    bool reset = false;
+    bool gap = false;
 };
 
 robotweax_srt_telemetry_error mock_sample(void *source_data, const std::uint64_t observed_unix,
@@ -169,9 +171,11 @@ robotweax_srt_telemetry_error mock_sample(void *source_data, const std::uint64_t
     out->raw.observed_at_unix_nano = observed_unix;
     out->raw.sample_monotonic_nano = mono;
     out->raw.provider = ROBOTWEAX_SRT_TELEMETRY_PROVIDER_ROBOTWEAX_SRT;
-    out->raw.available_fields = ROBOTWEAX_SRT_TELEMETRY_FIELD_SEND_BUFFER_SECONDS;
+    out->raw.available_fields = src->send_buffer_seconds < 0
+                                    ? 0 : ROBOTWEAX_SRT_TELEMETRY_FIELD_SEND_BUFFER_SECONDS;
     out->raw.send_buffer_seconds = src->send_buffer_seconds;
-    out->delta.interval_nano = UINT64_C(1'000'000'000);
+    out->delta.interval_nano = src->gap ? UINT64_C(3'000'000'000) : UINT64_C(1'000'000'000);
+    out->delta.quality_flags = src->reset ? ROBOTWEAX_SRT_TELEMETRY_QUALITY_COUNTER_RESET : 0;
     return ROBOTWEAX_SRT_TELEMETRY_OK;
 }
 
@@ -241,6 +245,86 @@ void test_sampler_history_backlog_integration()
           ROBOTWEAX_SRT_TELEMETRY_OK);
     CHECK(st_10.sample_count == 10);
     CHECK(st_10.peak == 0 && st_10.queue == 0);
+
+    // Reconfigure an existing source. The first closed record after reset
+    // belongs to the preceding tick, so first flush that tick.
+    std::uint64_t clock = 251;
+    auto tick = [&](double value) {
+        mock.send_buffer_seconds = value;
+        CHECK(robotweax_srt_telemetry_sampler_tick(
+                  sampler, base_unix + clock * UINT64_C(1'000'000'000),
+                  (clock + 1) * UINT64_C(1'000'000'000)) == ROBOTWEAX_SRT_TELEMETRY_OK);
+        ++clock;
+    };
+    auto expect = [&](size_t k, size_t count, int64_t q, int64_t peak) {
+        auto state = init_state();
+        CHECK(robotweax_srt_telemetry_sampler_history_backlog_peak(sampler, sid, k, &state) ==
+              ROBOTWEAX_SRT_TELEMETRY_OK);
+        CHECK(state.sample_count == count && state.queue == q && state.peak == peak);
+    };
+    for (size_t capacity : {2u, 64u})
+    {
+        tick(0.050);
+        CHECK(robotweax_srt_telemetry_sampler_enable_history(sampler, capacity) ==
+              ROBOTWEAX_SRT_TELEMETRY_OK);
+        expect(0, 0, 0, 0);
+        tick(0.050);
+        expect(0, 1, 0, 0);
+        tick(0.320);
+        expect(0, 2, 0, 0);
+        tick(0.320);
+        expect(1, 1, 0, 0);
+        expect(2, 2, 270, 270);
+        tick(0.320);
+        expect(2, 2, 0, 0);
+        if (capacity == 2)
+        {
+            expect(0, 2, 0, 0);
+            CHECK(robotweax_srt_telemetry_sampler_history_backlog_peak(sampler, sid, 3, &st_all) ==
+                  ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT);
+        }
+    }
+    tick(0.010);
+    tick(0.110);
+    tick(-1.0); // missing field
+    tick(0.500);
+    expect(3, 3, 0, 100);
+    tick(0.560);
+    tick(0.560);
+    expect(5, 5, 60, 100);
+    expect(3, 3, 60, 60);
+
+    for (bool reset : {true, false})
+    {
+        tick(0.010);
+        tick(0.110);
+        mock.reset = reset;
+        mock.gap = !reset;
+        tick(0.500);
+        mock.reset = mock.gap = false;
+        tick(0.560);
+        tick(0.560);
+        expect(4, 4, 60, 100);
+        expect(2, 2, 60, 60);
+    }
+
+    CHECK(robotweax_srt_telemetry_sampler_enable_history_ex(sampler, 3, 2) ==
+          ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT);
+    CHECK(robotweax_srt_telemetry_sampler_enable_history_ex(sampler, 3, 0) ==
+          ROBOTWEAX_SRT_TELEMETRY_OK);
+    tick(0.100);
+    robotweax_srt_telemetry_compact_record_v1 record{};
+    size_t copied = 0;
+    CHECK(robotweax_srt_telemetry_sampler_history_read(sampler, sid, 0, &record, 1, &copied) ==
+          ROBOTWEAX_SRT_TELEMETRY_OK);
+    CHECK(copied == 1);
+    CHECK(robotweax_srt_telemetry_sampler_history_backlog_peak(sampler, sid, 0, &st_all) ==
+          ROBOTWEAX_SRT_TELEMETRY_NOT_FOUND);
+    std::uint64_t sid2 = 0;
+    CHECK(robotweax_srt_telemetry_sampler_add_source(sampler, &scfg, &sid2) ==
+          ROBOTWEAX_SRT_TELEMETRY_OK);
+    CHECK(robotweax_srt_telemetry_sampler_history_backlog_peak(sampler, sid2, 0, &st_all) ==
+          ROBOTWEAX_SRT_TELEMETRY_NOT_FOUND);
 
     /* Disabling history returns NOT_FOUND cleanly. */
     CHECK(robotweax_srt_telemetry_sampler_enable_history(sampler, 0) == ROBOTWEAX_SRT_TELEMETRY_OK);

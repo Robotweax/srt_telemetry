@@ -1,7 +1,7 @@
 #ifndef ROBOTWEAX_SRT_TELEMETRY_QUEUE_WINDOW_H
 #define ROBOTWEAX_SRT_TELEMETRY_QUEUE_WINDOW_H
 
-/* Verified (T, P, S, M) sliding-window queue & peak tracker.
+/* (T, P, S, M) sliding-window queue & peak tracker.
  *
  * Maintains exact reflected queue depth and peak over a chronological window
  * of signed deltas x[0..n-1]:
@@ -9,9 +9,10 @@
  *   q_{i+1}    = max(0, q_i + x_i)
  *   peak_{i+1} = max(peak_i, q_{i+1})
  *
- * Every internal segment node stores the minimal 4-integer monoid (T, P, S, M)
+ * Every internal segment node stores the 4-integer monoid (T, P, S, M)
  * (total, max prefix, max suffix, max contiguous sum) proven equivalent to the
- * sequential scalar fold in Lean 4.12.0. All memory is allocated at creation;
+ * sequential scalar fold in the TPSM 1.1.0 Lean 4.12.0 model. This C++
+ * implementation is differentially tested. All memory is allocated at creation;
  * push, update and query never allocate. */
 
 #include <robotweax/srt_telemetry.h>
