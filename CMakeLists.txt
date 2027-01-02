@@ -385,10 +385,16 @@ if(ROBOTWEAX_SRT_TELEMETRY_BUILD_PUBLIC_SRT_ADAPTER)
                     message(STATUS "UI smoke test skipped: needs Python 3 and Chrome or Chromium")
                 endif()
             endif()
+            add_executable(robotweax_srt_telemetry_relay_timing_tests
+                adapters/public_srt/tests/test_relay_timing.cpp)
+            target_compile_features(robotweax_srt_telemetry_relay_timing_tests PRIVATE cxx_std_20)
+            target_link_libraries(robotweax_srt_telemetry_relay_timing_tests PRIVATE Threads::Threads)
+            add_test(NAME robotweax_srt_telemetry_relay_timing_tests
+                COMMAND robotweax_srt_telemetry_relay_timing_tests)
             add_test(NAME robotweax_srt_telemetry_public_srt_fault_lab
                 COMMAND robotweax_srt_telemetry_public_srt_fault_lab)
             set_tests_properties(robotweax_srt_telemetry_public_srt_fault_lab
-                PROPERTIES TIMEOUT 600 LABELS lab)
+                PROPERTIES TIMEOUT 600 LABELS lab RUN_SERIAL TRUE)
             add_test(NAME robotweax_srt_telemetry_public_srt_runtime_tests
                 COMMAND robotweax_srt_telemetry_public_srt_runtime_tests)
             # Live groups need an SRT library with connection groups (Haivision

@@ -37,6 +37,24 @@ adds 10 ms in each direction (20 ms RTT) and applies the fault:
 Loss, jitter and the rate cap apply to the forward direction; delay and
 blackholes apply to both. The random generator has a fixed seed.
 
+Run the lab on an otherwise idle machine. CTest runs it alone within a test
+invocation. Separate builds and other CTest processes can still interfere.
+Use `--timeline` or `--trace` to see the largest relay release delay past
+a packet's scheduled deadline in each scenario. This diagnostic includes
+scheduler stalls and never changes the verdict.
+
+On macOS the relay measures socket wait from the kernel's monotonic receive
+timestamp. A packet read 7 ms after arrival has 3 ms of a 10 ms path delay
+left. An overdue packet can leave immediately. If a timestamp is missing,
+the relay uses read time and keeps arrival order within each direction.
+Other platforms use read time. The relay services both directions in bounded
+batches so a data burst cannot indefinitely defer acknowledgements.
+
+In `high_bitrate`, repeated RTT peaks above 50 ms can keep the one-second
+maximum above the threshold for the two-second entry hold. With a 200 ms
+latency setting this correctly produces Watch even without packet loss.
+A single short peak should clear before the hold expires.
+
 Both sockets get a sampler source (100 ms period) with health enabled, and a
 connection monitor that feeds the health context. The lab reads both verdicts
 every 100 ms.
