@@ -50,6 +50,7 @@ _Static_assert(sizeof(robotweax_srt_telemetry_jsonl_export_v5_options) == 112, "
 _Static_assert(offsetof(robotweax_srt_telemetry_rtt_metadata_v1, local_ackack_age_microseconds) ==
                    32,
                "RTT age offset");
+_Static_assert(sizeof(robotweax_srt_telemetry_queue_state_v1) == 40, "queue state ABI");
 
 static int accept_jsonl(void *user_data, const char *line, size_t line_size)
 {
@@ -135,7 +136,8 @@ int main(void)
         sizeof(robotweax_srt_telemetry_event_kind) != sizeof(int) ||
         sizeof(robotweax_srt_telemetry_event_severity) != sizeof(int) ||
         sizeof(robotweax_srt_telemetry_metric) != sizeof(int) ||
-        sizeof(robotweax_srt_telemetry_metric_kind) != sizeof(int))
+        sizeof(robotweax_srt_telemetry_metric_kind) != sizeof(int) ||
+        sizeof(robotweax_srt_telemetry_queue_mode) != sizeof(int))
     {
         return 90;
     }

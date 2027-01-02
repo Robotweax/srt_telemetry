@@ -958,6 +958,7 @@ Outcome run_scenario(const Scenario &scenario, const bool timeline, const bool t
 
     if (timeline)
     {
+        std::cout << "  relay max release lateness (us): " << relay.max_late_us() << '\n';
         const auto print = [&](const char *role, const std::vector<Point> &points)
         {
             std::cout << "  " << role << ':';

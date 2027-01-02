@@ -310,6 +310,29 @@ void test_receiver_classes()
 {
     Condition clean;
     {
+        Run run(RECEIVER);
+        Condition high = clean;
+        high.packets_per_second = 2500;
+        high.latency = 0.2;
+        high.rtt = 0.021;
+        Condition spike = high;
+        spike.rtt = 0.062;
+        run.feed(high, 6);
+        check(run.feed(spike, 0.1) == ROBOTWEAX_SRT_TELEMETRY_HEALTH_OK &&
+                  run.feed(high, 2) == ROBOTWEAX_SRT_TELEMETRY_HEALTH_OK,
+              "high bitrate: isolated RTT spike stays OK");
+
+        /* Repeated peaks keep the one-second maximum high through the entry hold. */
+        for (int i = 0; i < 4; ++i)
+        {
+            run.feed(spike, 0.1);
+            run.feed(high, 0.5);
+        }
+        check(run.status.verdict == ROBOTWEAX_SRT_TELEMETRY_HEALTH_WATCH &&
+                  run.status.reason == ROBOTWEAX_SRT_TELEMETRY_REASON_LATENCY_LOW_FOR_RTT,
+              "high bitrate: persistent RTT peaks still trigger latency WATCH");
+    }
+    {
         /* Loss fully repaired within latency: OK. */
         Run run(RECEIVER);
         Condition c = clean;

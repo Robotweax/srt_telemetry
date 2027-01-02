@@ -11,11 +11,16 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#if defined(__APPLE__)
+#include <mach/mach_time.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <mutex>
 #include <queue>
@@ -28,6 +33,14 @@ namespace robotweax_srt_telemetry_lab
 
 using Clock = std::chrono::steady_clock;
 
+
+// A delayed wakeup must not restart the simulated propagation delay.
+// Preserve arrival order if a timestamp is unavailable on just one packet.
+inline Clock::time_point arrival_time(Clock::time_point read_at, Clock::duration age,
+                                      Clock::time_point previous)
+{
+    return std::max(previous, read_at - std::max(age, Clock::duration::zero()));
+}
 
 struct Impairment
 {
@@ -58,6 +71,13 @@ class Relay final
         const int buffer = 4 << 20;
         for (const int fd : {front_, back_})
         {
+#if defined(__APPLE__)
+            const int enabled = 1;
+            if (::setsockopt(fd, SOL_SOCKET, SO_TIMESTAMP_MONOTONIC, &enabled, sizeof(enabled)) != 0)
+            {
+                return false;
+            }
+#endif
             static_cast<void>(::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buffer, sizeof(buffer)));
             static_cast<void>(::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buffer, sizeof(buffer)));
         }
@@ -121,6 +141,8 @@ class Relay final
         return impairment_;
     }
 
+    [[nodiscard]] std::int64_t max_late_us() const noexcept { return max_late_us_.load(); }
+
   private:
     struct Pending
     {
@@ -134,9 +156,8 @@ class Relay final
         }
     };
 
-    void enqueue(const bool forward, const char *data, const std::size_t size)
+    void enqueue(const bool forward, const char *data, const std::size_t size, Clock::time_point now)
     {
-        const auto now = Clock::now();
         const auto impairment = get();
         if (impairment.blackhole)
         {
@@ -186,10 +207,19 @@ class Relay final
 
     void flush()
     {
-        const auto now = Clock::now();
-        while (!queue_.empty() && queue_.top().release <= now)
+        while (!queue_.empty())
         {
             const auto &packet = queue_.top();
+            const auto now = Clock::now();
+            if (packet.release > now)
+            {
+                break;
+            }
+            const auto late = std::chrono::duration_cast<std::chrono::microseconds>(now - packet.release).count();
+            if (late > max_late_us_.load(std::memory_order_relaxed))
+            {
+                max_late_us_.store(late, std::memory_order_relaxed);
+            }
             if (packet.forward)
             {
                 static_cast<void>(::sendto(back_, packet.data.data(), packet.data.size(), 0,
@@ -204,43 +234,83 @@ class Relay final
         }
     }
 
+    bool receive(bool forward)
+    {
+        std::array<char, 2048> buffer;
+        sockaddr_in from{};
+        iovec data{buffer.data(), buffer.size()};
+        msghdr msg{};
+        msg.msg_name = &from;
+        msg.msg_namelen = sizeof(from);
+        msg.msg_iov = &data;
+        msg.msg_iovlen = 1;
+#if defined(__APPLE__)
+        alignas(cmsghdr) char control[CMSG_SPACE(sizeof(std::uint64_t))]{};
+        msg.msg_control = control;
+        msg.msg_controllen = sizeof(control);
+#endif
+        const auto n = ::recvmsg(forward ? front_ : back_, &msg, MSG_DONTWAIT);
+        if (n <= 0)
+        {
+            return false;
+        }
+        Clock::duration age{};
+#if defined(__APPLE__)
+        // Darwin supplies mach_absolute_time ticks, not nanoseconds. Convert
+        // only the elapsed interval so the two clocks need no common epoch.
+        const auto ticks = mach_absolute_time();
+        const auto *header = CMSG_FIRSTHDR(&msg);
+        if (header && header->cmsg_level == SOL_SOCKET && header->cmsg_type == SCM_TIMESTAMP_MONOTONIC &&
+            header->cmsg_len >= CMSG_LEN(sizeof(std::uint64_t)))
+        {
+            std::uint64_t stamp{};
+            std::memcpy(&stamp, CMSG_DATA(header), sizeof(stamp));
+            static const auto scale = [] {
+                mach_timebase_info_data_t info{};
+                mach_timebase_info(&info);
+                return info;
+            }();
+            if (ticks >= stamp && scale.denom != 0)
+            {
+                const auto ns = (ticks - stamp) * scale.numer / scale.denom;
+                age = std::chrono::nanoseconds(ns);
+            }
+        }
+#endif
+        if (forward)
+        {
+            caller_ = from;
+            has_caller_ = true;
+        }
+        auto &last = forward ? last_forward_ : last_reverse_;
+        last = arrival_time(Clock::now(), age, last);
+        enqueue(forward, buffer.data(), static_cast<std::size_t>(n), last);
+        return true;
+    }
+
     void run()
     {
-        std::array<char, 2048> buffer{};
         while (running_)
         {
-            int timeout = 1;
-            if (queue_.empty())
-            {
-                timeout = 5;
-            }
             pollfd fds[2] = {{front_, POLLIN, 0}, {back_, POLLIN, 0}};
-            static_cast<void>(::poll(fds, 2, timeout));
-            if ((fds[0].revents & POLLIN) != 0)
-            {
-                sockaddr_in from{};
-                socklen_t size = sizeof(from);
-                const auto n = ::recvfrom(front_, buffer.data(), buffer.size(), MSG_DONTWAIT,
-                                          reinterpret_cast<sockaddr *>(&from), &size);
-                if (n > 0)
-                {
-                    caller_ = from;
-                    has_caller_ = true;
-                    enqueue(true, buffer.data(), static_cast<std::size_t>(n));
-                }
-            }
-            if ((fds[1].revents & POLLIN) != 0)
-            {
-                const auto n = ::recv(back_, buffer.data(), buffer.size(), MSG_DONTWAIT);
-                if (n > 0)
-                {
-                    enqueue(false, buffer.data(), static_cast<std::size_t>(n));
-                }
-            }
+            static_cast<void>(::poll(fds, 2, queue_.empty() ? 5 : 1));
             flush();
+            bool forward = (fds[0].revents & POLLIN) != 0;
+            bool reverse = (fds[1].revents & POLLIN) != 0;
+            // Drain bursts without polling once per packet. Bound each turn
+            // so that ACKs arriving during a forward burst are serviced too.
+            for (int i = 0; i < 32 && (forward || reverse); ++i)
+            {
+                forward = forward && receive(true);
+                reverse = reverse && receive(false);
+                flush();
+            }
         }
     }
 
+    std::atomic<std::int64_t> max_late_us_{0};
+    Clock::time_point last_forward_{};
+    Clock::time_point last_reverse_{};
     int front_ = -1;
     int back_ = -1;
     sockaddr_in address_{};

@@ -2454,7 +2454,10 @@ robotweax_srt_telemetry_embed_start(const robotweax_srt_telemetry_embed_config_v
     }
     if (error == ROBOTWEAX_SRT_TELEMETRY_OK && config->history_seconds > 0)
     {
-        error = robotweax_srt_telemetry_sampler_enable_history(created->sampler, config->history_seconds);
+        // Embed exposes no backlog-peak query, so keep only the compact
+        // records and skip the TPSM index memory.
+        error = robotweax_srt_telemetry_sampler_enable_history_ex(created->sampler,
+                                                                  config->history_seconds, 0);
     }
     if (error == ROBOTWEAX_SRT_TELEMETRY_OK && config->journal_capacity > 0)
     {
