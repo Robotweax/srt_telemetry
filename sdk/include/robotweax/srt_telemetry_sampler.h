@@ -14,6 +14,7 @@
 #include <robotweax/srt_telemetry_health.h>
 #include <robotweax/srt_telemetry_history.h>
 #include <robotweax/srt_telemetry_metrics.h>
+#include <robotweax/srt_telemetry_queue_window.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -283,6 +284,16 @@ extern "C"
                                                  uint64_t since_start_unix_nano,
                                                  robotweax_srt_telemetry_compact_record_v1 *records,
                                                  size_t capacity, size_t *count);
+
+    /* Queries the verified O(log W) (T, P, S, M) reflected send-buffer backlog
+     * climb (milliseconds) across the most recent last_k_records closed history
+     * windows of one source (pass 0 for all retained history). Returns
+     * NOT_FOUND when the source is unknown or history is disabled, and
+     * INVALID_STATE from the sampler's own callbacks. */
+    ROBOTWEAX_SRT_TELEMETRY_API robotweax_srt_telemetry_error
+    robotweax_srt_telemetry_sampler_history_backlog_peak(
+        robotweax_srt_telemetry_sampler *sampler, uint64_t source_id, size_t last_k_records,
+        robotweax_srt_telemetry_queue_state_v1 *state);
 
     /* Creates the event journal (capacity events). The sampler then records
      * SOURCE_ADDED/REMOVED/FAILED/RECOVERED and, from the shortest window,

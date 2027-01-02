@@ -51,6 +51,7 @@ add_library(robotweax_srt_telemetry
     sdk/src/health.cpp
     sdk/src/history.cpp
     sdk/src/metrics.cpp
+    sdk/src/queue_window.cpp
     sdk/src/recorder.cpp
     sdk/src/sampler.cpp
     sdk/src/version.cpp)
@@ -529,6 +530,13 @@ if(ROBOTWEAX_SRT_TELEMETRY_BUILD_TESTS)
     target_compile_features(robotweax_srt_telemetry_history_tests PRIVATE cxx_std_20)
     add_test(NAME robotweax_srt_telemetry_history_tests
         COMMAND robotweax_srt_telemetry_history_tests)
+    add_executable(robotweax_srt_telemetry_queue_window_tests
+        sdk/tests/test_queue_window.cpp)
+    target_link_libraries(robotweax_srt_telemetry_queue_window_tests
+        PRIVATE RobotweaxSRTTelemetry::core)
+    target_compile_features(robotweax_srt_telemetry_queue_window_tests PRIVATE cxx_std_20)
+    add_test(NAME robotweax_srt_telemetry_queue_window_tests
+        COMMAND robotweax_srt_telemetry_queue_window_tests)
     add_executable(robotweax_srt_telemetry_health_tests
         sdk/tests/test_health.cpp)
     target_link_libraries(robotweax_srt_telemetry_health_tests

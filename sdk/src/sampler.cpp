@@ -44,6 +44,14 @@ struct HealthDeleter
     }
 };
 
+struct QueueWindowDeleter
+{
+    void operator()(robotweax_srt_telemetry_queue_window *window) const noexcept
+    {
+        robotweax_srt_telemetry_queue_window_destroy(window);
+    }
+};
+
 struct Source
 {
     std::uint64_t id = 0;
@@ -111,6 +119,11 @@ struct Source
     std::vector<robotweax_srt_telemetry_compact_record_v1> history;
     std::size_t history_head = 0;
     std::size_t history_size = 0;
+    /* Verified O(log W) (T, P, S, M) tracker of send-buffer climb (ms) across
+     * retained compact history records (null when history is off). */
+    std::unique_ptr<robotweax_srt_telemetry_queue_window, QueueWindowDeleter> history_backlog;
+    bool history_has_prev_send_buffer = false;
+    std::int64_t history_prev_send_buffer_ms = 0;
 
     void history_push(const robotweax_srt_telemetry_compact_record_v1 &record)
     {
@@ -127,6 +140,22 @@ struct Source
         {
             history[history_head] = record;
             history_head = (history_head + 1) % history.size();
+        }
+        if (history_backlog != nullptr)
+        {
+            std::int64_t delta_ms = 0;
+            if ((record.available & ROBOTWEAX_SRT_TELEMETRY_COMPACT_SEND_BUFFER) != 0 &&
+                std::isfinite(record.send_buffer_max_seconds) &&
+                record.send_buffer_max_seconds >= 0.0f)
+            {
+                const auto clamped_s =
+                    std::min<double>(static_cast<double>(record.send_buffer_max_seconds), 86400.0);
+                const auto cur_ms = static_cast<std::int64_t>(std::llround(clamped_s * 1000.0));
+                delta_ms = history_has_prev_send_buffer ? (cur_ms - history_prev_send_buffer_ms) : cur_ms;
+                history_prev_send_buffer_ms = cur_ms;
+                history_has_prev_send_buffer = true;
+            }
+            (void)robotweax_srt_telemetry_queue_window_push(history_backlog.get(), delta_ms, nullptr);
         }
     }
 
@@ -1014,6 +1043,17 @@ robotweax_srt_telemetry_sampler_add_source(robotweax_srt_telemetry_sampler *samp
     try
     {
         created->history.resize(sampler->history_capacity);
+        if (sampler->history_capacity > 0)
+        {
+            robotweax_srt_telemetry_queue_window *qw = nullptr;
+            const auto qw_err = robotweax_srt_telemetry_queue_window_create(
+                sampler->history_capacity, ROBOTWEAX_SRT_TELEMETRY_QUEUE_MODE_AUTO, 0, &qw);
+            if (qw_err != ROBOTWEAX_SRT_TELEMETRY_OK)
+            {
+                return qw_err;
+            }
+            created->history_backlog.reset(qw);
+        }
         labels = label_text(*created);
         std::vector<std::pair<std::string, std::string>> pairs;
         for (std::size_t l = 0; l < created->keys.size(); ++l)
@@ -1206,9 +1246,24 @@ robotweax_srt_telemetry_sampler_enable_history(robotweax_srt_telemetry_sampler *
         {
             auto &source = *entry.second;
             std::vector<robotweax_srt_telemetry_compact_record_v1> ring(records_per_source);
+            std::unique_ptr<robotweax_srt_telemetry_queue_window, QueueWindowDeleter> backlog;
+            if (records_per_source > 0)
+            {
+                robotweax_srt_telemetry_queue_window *qw = nullptr;
+                const auto qw_err = robotweax_srt_telemetry_queue_window_create(
+                    records_per_source, ROBOTWEAX_SRT_TELEMETRY_QUEUE_MODE_AUTO, 0, &qw);
+                if (qw_err != ROBOTWEAX_SRT_TELEMETRY_OK)
+                {
+                    throw std::bad_alloc();
+                }
+                backlog.reset(qw);
+            }
             source.history.swap(ring);
             source.history_head = 0;
             source.history_size = 0;
+            source.history_backlog = std::move(backlog);
+            source.history_has_prev_send_buffer = false;
+            source.history_prev_send_buffer_ms = 0;
         }
     }
     catch (const std::bad_alloc &)
@@ -1218,6 +1273,9 @@ robotweax_srt_telemetry_sampler_enable_history(robotweax_srt_telemetry_sampler *
             entry.second->history.clear();
             entry.second->history.shrink_to_fit();
             entry.second->history_size = 0;
+            entry.second->history_backlog.reset();
+            entry.second->history_has_prev_send_buffer = false;
+            entry.second->history_prev_send_buffer_ms = 0;
         }
         sampler->history_capacity = 0;
         return ROBOTWEAX_SRT_TELEMETRY_ALLOCATION_FAILURE;
@@ -1258,6 +1316,38 @@ extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_sampler_history
     }
     *count = copied;
     return ROBOTWEAX_SRT_TELEMETRY_OK;
+}
+
+extern "C" robotweax_srt_telemetry_error robotweax_srt_telemetry_sampler_history_backlog_peak(
+    robotweax_srt_telemetry_sampler *sampler, const std::uint64_t source_id,
+    const std::size_t last_k_records, robotweax_srt_telemetry_queue_state_v1 *state)
+{
+    if (sampler == nullptr || state == nullptr)
+    {
+        return ROBOTWEAX_SRT_TELEMETRY_INVALID_ARGUMENT;
+    }
+    if (state->struct_size < sizeof(*state) ||
+        state->abi_version != ROBOTWEAX_SRT_TELEMETRY_ABI_VERSION)
+    {
+        return ROBOTWEAX_SRT_TELEMETRY_ABI_MISMATCH;
+    }
+    if (in_callback_of(sampler))
+    {
+        return ROBOTWEAX_SRT_TELEMETRY_INVALID_STATE;
+    }
+    std::lock_guard lock(sampler->mutex);
+    const auto found = sampler->sources.find(source_id);
+    if (found == sampler->sources.end())
+    {
+        return ROBOTWEAX_SRT_TELEMETRY_NOT_FOUND;
+    }
+    const auto &source = *found->second;
+    if (source.history_backlog == nullptr)
+    {
+        return ROBOTWEAX_SRT_TELEMETRY_NOT_FOUND;
+    }
+    return robotweax_srt_telemetry_queue_window_query_recent(source.history_backlog.get(),
+                                                             last_k_records, state);
 }
 
 extern "C" robotweax_srt_telemetry_error
